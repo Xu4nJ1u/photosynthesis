@@ -1,0 +1,88 @@
+<style>
+#awakening{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;overflow:hidden;margin:0;border:0;padding:0;background:#03090a;color:#f1e6c7;font:14px/1.6 'Microsoft YaHei UI',sans-serif;user-select:none;touch-action:none;overscroll-behavior:contain}
+#awakening *,#awakening{box-sizing:border-box}#awakening::backdrop{background:#03090a}html:has(#awakening[open]){overflow:hidden}
+#iris{width:100%;height:100%;display:block;cursor:none;touch-action:none;-webkit-touch-callout:none}
+#awakening button{color:#dfdfd4;font:inherit;background:transparent;border:0;cursor:pointer;padding:10px 14px;letter-spacing:.09em}
+#awakening button:hover{color:white;background:#abc3b821}#awakening button:focus-visible{outline:1px solid #dfccc0}#awakening [hidden]{display:none!important}
+#exitEye{position:absolute;right:15px;top:13px;opacity:.65}#exitEye svg{display:block;width:18px;height:18px;stroke:currentColor;stroke-width:1.5}
+#eyeEnd{position:absolute;bottom:4%;left:50%;transform:translateX(-50%);background:#071415bc;border:1px solid #fff3;display:flex;white-space:nowrap}#eyeEnd button+button{border-left:1px solid #fff3}
+</style>
+<dialog id="awakening" aria-label="序章 · 苏醒"><canvas id="iris" aria-label="按住鼠标或手指，沿八个亮点画一笔，让线尾靠近起点。"></canvas><button id="exitEye" aria-label="退出试演"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3L17 17M3 17L17 3"/></svg></button><div id="eyeEnd" hidden><button id="eyeAgain">再试一次</button><button id="eyeReturn">回到手册</button></div></dialog>
+<script>
+(()=>{
+const el=id=>document.getElementById(id), dlg=el('awakening'), pad=el('iris'), end=el('eyeEnd'), img=el('scene'), g=pad.getContext('2d'), standalone=!el('playEye');
+const {cos,sin,PI,hypot,atan2,abs}=Math,T=PI*2, clamp=x=>Math.max(0,Math.min(1,x)),ease=x=>clamp(x)**2*(3-2*clamp(x)),now=()=>performance.now()/1000;
+const motion=matchMedia('(prefers-reduced-motion:reduce)'),reduced=()=>motion.matches;
+let w,h,cx,cy,R,frame,start,when,phase,stroke,id,miss,failedAt,hover,blurred,lights=[];
+const nodes=Array.from({length:8},(_,i)=>i*T/8-PI/2);
+/*LIGHT_FX*/
+/*MECHANICAL_IRIS*/
+function resize(){
+  w=pad.clientWidth;h=pad.clientHeight;if(!w||!h)return;cx=w/2;cy=h*.466;R=Math.min(w*.315,h*.267);
+  const d=Math.min(devicePixelRatio,2);pad.width=Math.round(w*d);pad.height=Math.round(h*d);g.setTransform(d,0,0,d,0,0);clearTrail();
+  if(!img.naturalWidth)return;
+  blurred=document.createElement('canvas');let k=Math.min(1,1040/w,750/h);blurred.width=w*k;blurred.height=h*k;let b=blurred.getContext('2d');
+  const s=Math.max(w/1440,h/900)*1.08,ow=1440*s,oh=900*s,x=Math.min(0,Math.max(w-ow,Math.max(w*.41-548*s,w*.09-350*s))),y=Math.min(0,Math.max(h-oh,(h-oh)*.38,h*.085-164*s));
+  b.filter=`grayscale(1) brightness(.71) blur(${Math.max(8,h*k*.034)}px)`;b.drawImage(img,x*k,y*k,ow*k,oh*k);
+  lights=[[350,164],[559,288],[498,383],[610,450]].map(([a,l])=>[x+a*s,y+l*s]);
+}
+function interrupt(){if(id!==null&&pad.hasPointerCapture(id))pad.releasePointerCapture(id);id=null;stroke=[];hover=null;clearTrail()}
+function init(){
+  cancelAnimationFrame(frame);interrupt();when=0;phase='find';miss=0;failedAt=-100;end.hidden=true;dlg.dataset.phase=phase;
+  pad.style.cursor='none';if(!dlg.open)dlg.showModal();resize();start=now();tick();
+}
+function stop(){cancelAnimationFrame(frame);interrupt()}
+function close(){stop();dlg.close()}
+if(standalone){el('exitEye').hidden=el('eyeReturn').hidden=true;dlg.oncancel=e=>{e.preventDefault();init()}}
+else{el('playEye').onclick=init;dlg.oncancel=stop}
+// After a continuous touch stroke, the browser may suppress the next synthetic click.
+// Handle touch release once, while keeping native click behavior for mouse and keyboard.
+for(const [name,action] of [['eyeAgain',init],['exitEye',close],['eyeReturn',close]]){
+  const button=el(name);
+  button.onclick=action;
+  button.addEventListener('touchend',e=>{
+    if(e.touches.length || !e.cancelable)return;
+    e.preventDefault();
+    const finger=e.changedTouches[0];
+    if(button.contains(document.elementFromPoint(finger.clientX,finger.clientY)))action();
+  },{passive:false});
+}
+window.addEventListener('resize',()=>{if(dlg.open)resize()});img.addEventListener('load',()=>{if(dlg.open)resize()});
+function pos(e){const r=pad.getBoundingClientRect();return [(e.clientX-r.left-cx)/R,(e.clientY-r.top-cy)/R]}
+// Keep the original one-stroke scoring: both directions, gap and mild wobble tolerated.
+function check(path){let sum=0,err=0,ang=new Set();
+  for(let i=1;i<path.length;i++){
+    let [a,b]=path[i-1],dx=path[i][0]-a,dy=path[i][1]-b,ds=hypot(dx,dy);if(!ds)continue;
+    sum+=ds;if(sum>T*1.38)return false;
+    let slices=Math.ceil(ds/.025);for(let j=0;j<slices;j++){let u=(j+.5)/slices,x=a+dx*u,y=b+dy*u;err+=abs(hypot(x,y)-1)*ds/slices;ang.add(Math.floor((atan2(y,x)+PI)*36/T)%36)}
+  }
+  return sum>=T*.65&&err/sum<=.22&&ang.size>=32&&hypot(path[0][0]-path.at(-1)[0],path[0][1]-path.at(-1)[1])<=.58;
+}
+pad.onpointerdown=e=>{
+  if(id!==null||phase!=='find'||e.button!==0)return;
+  id=e.pointerId;pad.setPointerCapture(id);stroke=[pos(e)];clearTrail();failedAt=-100;hover=null;
+};
+pad.onpointermove=e=>{
+  if(phase!=='find'||(id!==null&&id!==e.pointerId))return;
+  if(id===e.pointerId){stroke.push(pos(e));return}
+  const samples=e.getCoalescedEvents?.(),batch=samples?.length?samples:[e],t=now();
+  for(const sample of batch){hover=pos(sample);emit(hover[0]*R,hover[1]*R,t-clamp((e.timeStamp-sample.timeStamp)/1000))}
+};
+pad.onpointerleave=()=>{hover=null;clearTrail()};
+pad.onpointercancel=pad.onlostpointercapture=e=>{if(id===e.pointerId)interrupt()};
+pad.onpointerup=e=>{
+  if(id!==e.pointerId)return;id=null;stroke.push(pos(e));
+  if(!check(stroke)){miss++;failedAt=now();hover=e.pointerType==='touch'?null:pos(e);return}
+  phase='iris';dlg.dataset.phase=phase;when=now();hover=null;clearTrail();
+};
+function tick(){
+  if(!dlg.open)return;const t=now(),dt=t-when;
+  g.fillStyle='#03090a';g.fillRect(0,0,w,h);
+  if(phase==='find'||dt<closedAt)paintEye(t,dt);
+  if(phase==='iris'&&dt>=fadeStart)reveal(dt);
+  if(phase==='iris'&&dt>=7.8&&end.hidden){end.hidden=false;dlg.dataset.phase='open';pad.style.cursor='default'}
+  frame=requestAnimationFrame(tick)
+}
+if(standalone)init();
+})();
+</script>

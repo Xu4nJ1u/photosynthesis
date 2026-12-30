@@ -1,0 +1,29 @@
+# Only the public project directories belong in this repository.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/package.json
+!/package-lock.json
+!/src/
+!/scripts/
+!/tests/
+!/docs/
+/docs/*
+!/docs/index.html
+!/docs/.nojekyll
+
+# Local configuration, dependencies and captured frames
+node_modules/
+.claude/
+.env
+.env.*
+.npmrc
+*.pem
+*.key
+*.log
+*.zip
+*.png
+*.apng
+.DS_Store
+Thumbs.db

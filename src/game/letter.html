@@ -1,0 +1,25 @@
+<style>
+#lightLetter{box-sizing:border-box;position:fixed;inset:0;margin:auto;padding:0;width:min(92vw,600px);max-height:92dvh;overscroll-behavior:contain;background:radial-gradient(ellipse at 89% 6%,#21352f 0,transparent 53%),#091312;color:#eee9d9;border:1px solid #a7c5a844;box-shadow:0 24px 100px #000b;font:clamp(15px,1.8vw,18px)/1.95 'Songti SC','SimSun',serif;text-align:left;letter-spacing:.045em;scrollbar-width:thin;scrollbar-color:#788779 #101918}
+#lightLetter::backdrop{background:#000a;backdrop-filter:blur(6px)}
+#lightLetter .sheet{position:relative;padding:clamp(25px,4vh,44px) clamp(24px,5.3vw,58px) 28px}
+#lightLetter .seedMark{display:block;margin:0 auto 1em;width:clamp(64px,11vh,96px);height:auto;pointer-events:none}
+#lightLetter button{position:absolute;top:4px;right:4px;cursor:pointer;width:44px;height:44px;background:none;color:#cbd5c6;font:22px system-ui;border:0}
+#lightLetter button:focus-visible{outline:1px solid #f8ce84;outline-offset:-7px}
+#lightLetter p{margin:0 0 1em;font:inherit;color:inherit;text-align:left;text-wrap:pretty}
+#lightLetter p:last-child{margin-bottom:.45em}
+@media(max-height:820px) and (min-width:541px){#lightLetter{font-size:16px;line-height:1.8}}
+@media(max-width:540px){#lightLetter{line-height:1.82}}
+@media(prefers-reduced-motion:no-preference){#lightLetter[open]{animation:openLetter .6s ease both}@keyframes openLetter{from{opacity:0;transform:translateY(9px)}to{opacity:1;transform:none}}}
+</style>
+<dialog id="lightLetter" aria-label="一封信">
+<div class="sheet">
+<button id="foldLetter" type="button" aria-label="收起这封信" autofocus>×</button>
+<svg class="seedMark" viewBox="0 0 152 145" fill="none" aria-hidden="true">
+<defs><radialGradient id="letterGlow"><stop stop-color="#fff6c5"/><stop offset=".12" stop-color="#f8c469" stop-opacity=".65"/><stop offset="1" stop-color="#f8c469" stop-opacity="0"/></radialGradient></defs>
+<g transform="translate(96 54) rotate(37)" stroke="#c8ddc8" stroke-linecap="round">
+<path d="M0 0 Q-8 28 0 65"/><path d="M0 0 Q-18 -11 -45 -7 M0 0 Q-17 -14 -41 -17 M0 0Q-14 -20 -36 -25 M0 0Q-18 -21 -26 -32 M0 0Q-10 -30 -17 -38 M0 0Q-3 -20 -7 -40 M0 0Q4 -26 3 -42 M0 0Q5 -26 15 -39 M0 0Q7 -24 26 -36 M0 0Q12 -23 36 -30 M0 0Q20 -19 42 -20 M0 0Q19 -13 46 -9 M0 0Q25 -10 45 1" stroke-width=".8" opacity=".8"/>
+<ellipse cy="65" rx="2" ry="8" fill="#fae4a8" stroke="none"/><circle cy="65" r="21" fill="url(#letterGlow)" stroke="none"/></g>
+<path d="M55 107Q37 135 5 129" stroke="#eacf94" stroke-opacity=".6" stroke-dasharray="1 6"/>
+</svg>
+<!--LETTER_TEXT-->
+</div></dialog>

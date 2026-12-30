@@ -1,0 +1,56 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const root = path.resolve(__dirname, "..");
+const source = path.join(root, "src/game");
+const read = (file) => fs.readFileSync(path.join(source, file), "utf8");
+const jpg = fs.readFileSync(path.join(source, "room.jpg")).toString("base64");
+const assemble = (source) =>
+  source.replace(
+    /\/\*(BRUSH|BLADES|STROKE|ROUTE|EDGES|MORSE)\*\//g,
+    (_, module) => read(module.toLowerCase() + ".js"),
+  );
+const prologue = assemble(
+  read("awakening.html")
+    .replace("/*LIGHT_FX*/", () => read("light.js"))
+    .replace("/*MECHANICAL_IRIS*/", () => read("iris.js")),
+);
+const text = read("letter.txt").trim().replaceAll("\r\n", "\n");
+if (text.includes("--")) throw Error("信件中不能包含 HTML 注释分隔符");
+const dedication = `\n<!-- 幸得先生予光，得以循心而生，向光而长。 -->\n<!--\n${text}\n-->\n`;
+const body = text
+  .split(/\n\s*\n/)
+  .map((line) => {
+    const escaped = line
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;");
+    return `<p>${escaped}</p>`;
+  })
+  .join("\n");
+const letter = read("letter.html").replace("<!--LETTER_TEXT-->", () => body);
+const boundary = read("boundary.html")
+  .replace("<!--LETTER-->", () => letter)
+  .replace("/*BRUSH_CHAPTER*/", () => assemble(read("boundary.js")));
+function page(title, part, note = dedication) {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">${note}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link rel="icon" href="data:,"><style>body{margin:0;background:#03090a}</style></head><body><img id="scene" hidden alt="" src="data:image/jpeg;base64,${jpg}">${part}</body></html>`;
+}
+// Only the two playable chapters and one embedded scene go into the release.
+const opening = prologue.replace(
+  '<div id="eyeEnd" hidden>',
+  (tag) => tag + '<button id="toBoundary">进入《边界》</button>',
+);
+const player = (opening + boundary)
+  .replaceAll("回到手册", "回到序章")
+  .replaceAll("退出试演", "退出");
+function buildGame() {
+  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+  fs.mkdirSync(path.join(root, "dist"), { recursive: true });
+  for (const [file, html] of [
+    ["docs/index.html", page("光合作用", player)],
+    ["dist/awakening.html", page("光合作用 · 苏醒", prologue, "")],
+    ["dist/boundary.html", page("光合作用 · 边界", boundary)],
+  ])
+    fs.writeFileSync(path.join(root, file), html);
+}
+module.exports = { buildGame, prologue, boundary, jpg, dedication };
+if (require.main === module) buildGame();

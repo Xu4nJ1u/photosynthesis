@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <title>光合作用 · Photosynthesis</title>
+    <link rel="icon" href="data:," />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        height: 100dvh;
+        margin: 0;
+        background: #091518;
+        color: #fff9df;
+        overflow: hidden;
+        user-select: none;
+        touch-action: none;
+        font:
+          15px "Microsoft YaHei UI",
+          "PingFang SC",
+          sans-serif;
+        --margin: clamp(24px, 5.4vw, 94px);
+      }
+      #world,
+      #ink,
+      #lens,
+      #fade,
+      #halo {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
+      #world {
+        transition: filter 1.5s;
+      }
+      #halo {
+        background: radial-gradient(
+          circle at var(--x) var(--y),
+          #fff4bd73,
+          transparent 19%
+        );
+        mix-blend-mode: screen;
+      }
+      #lens {
+        background:
+          radial-gradient(
+            ellipse at 52% 42%,
+            transparent 39%,
+            #07151b4a 81%,
+            #030e13d6 114%
+          ),
+          linear-gradient(
+            0deg,
+            #061013ac,
+            transparent 18%,
+            transparent 90%,
+            #04131966
+          );
+        box-shadow: inset 0 0 8vmin #06111359;
+      }
+      #fade {
+        background:
+          radial-gradient(
+            ellipse at 6% 78%,
+            #07191be0 0%,
+            #07191b70 21%,
+            transparent 44%
+          ),
+          linear-gradient(52deg, #06151ad0 2%, #06151a39 25%, transparent 51%);
+        opacity: 0;
+        transition: opacity 0.6s;
+      }
+      .cover #fade {
+        opacity: 1;
+      }
+      #ink {
+        pointer-events: auto;
+        cursor: grab;
+        touch-action: none;
+      }
+      #ink:active {
+        cursor: grabbing;
+      }
+      .shut #ink {
+        cursor: crosshair;
+      }
+      .cover #title {
+        display: block;
+      }
+      #title {
+        display: none;
+        position: fixed;
+        bottom: 12vh;
+        left: var(--margin);
+        pointer-events: none;
+        text-shadow: 0 3px 25px #0711109e;
+      }
+      h1 {
+        font:
+          500 clamp(48px, 5.1vw, 105px) / 1.2 "Songti SC",
+          SimSun,
+          "Noto Serif CJK SC",
+          serif;
+        letter-spacing: 0.13em;
+        margin: 0;
+      }
+      .en {
+        font:
+          italic clamp(18px, 1.7vw, 30px) Georgia,
+          serif;
+        letter-spacing: 0.11em;
+        margin: 9px 0 5.6vh 3px;
+        color: #edd9a7;
+      }
+      button {
+        color: inherit;
+        background: none;
+        font: inherit;
+        border: none;
+        padding: 0;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        pointer-events: auto;
+        letter-spacing: 0.14em;
+        text-shadow: 0 1px 6px #111;
+        transition:
+          color 0.3s,
+          background 0.3s;
+      }
+      button:hover {
+        color: #ffd788;
+      }
+      button:focus-visible {
+        outline: 1px solid #fff4c8;
+        outline-offset: 5px;
+      }
+      button svg {
+        height: 23px;
+        width: 23px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.45;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      #start {
+        font-size: 17px;
+        letter-spacing: 0.24em;
+      }
+      #start span {
+        height: 52px;
+        width: 52px;
+        display: grid;
+        place-items: center;
+        border: 1px solid #ffedb5af;
+        border-radius: 50%;
+        background: #fbe5b012;
+        transition: 0.3s;
+      }
+      #start:hover span {
+        background: #fff2cd;
+        color: #192e28;
+      }
+      #start svg {
+        width: 29px;
+        height: 29px;
+      }
+      nav {
+        position: fixed;
+        top: 4vh;
+        right: 4vw;
+        display: flex;
+        gap: 8px;
+      }
+      nav button {
+        width: 42px;
+        height: 42px;
+        border-radius: 50%;
+        background: #0a191d50;
+      }
+      nav button:hover {
+        background: #0b171ba8;
+      }
+      #look {
+        position: fixed;
+        bottom: 5vh;
+        right: 4.7vw;
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        font-size: 13px;
+        letter-spacing: 0.16em;
+        color: #fcf3dcdf;
+        text-shadow: 0 1px 5px black;
+        pointer-events: none;
+      }
+      #look svg {
+        width: 30px;
+      }
+      #panel {
+        position: fixed;
+        bottom: 6vh;
+        width: 100%;
+        text-align: center;
+        pointer-events: none;
+        text-shadow: 0 1px 6px #041011;
+      }
+      #note {
+        font-size: clamp(15px, 1.4vw, 24px);
+        letter-spacing: 0.15em;
+        margin: 0 14px 2.3vh;
+      }
+      #next {
+        padding: 11px 20px;
+        background: #0e1b20a6;
+        border: 1px solid #e4dbbb66;
+        border-radius: 3px;
+      }
+      kbd {
+        font: 12px sans-serif;
+        border: 1px solid #fff8;
+        padding: 3px 7px;
+        border-radius: 4px;
+        color: #f9dfaa;
+      }
+      #back {
+        position: fixed;
+        top: 5vh;
+        left: 4vw;
+        font-size: 14px;
+      }
+      #back::before {
+        content: "‹";
+        font: 26px Georgia;
+      }
+      .hidden,
+      [hidden] {
+        display: none !important;
+      }
+      .clean nav {
+        opacity: 0;
+        transition: 0.3s;
+      }
+      .clean nav:hover,
+      .clean nav:focus-within {
+        opacity: 1;
+      }
+      .observe #world {
+        filter: grayscale(1) brightness(0.69) contrast(1.1) blur(2.7px);
+      }
+      .observe #halo {
+        opacity: 1;
+        mix-blend-mode: normal;
+        background: radial-gradient(
+          circle at var(--x) var(--y),
+          #fffdee 0 var(--disc),
+          #fffad99c calc(var(--disc) * 1.04),
+          transparent calc(var(--disc) * 1.26)
+        );
+        filter: blur(1px);
+      }
+      #wait {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background: #0c191a;
+        letter-spacing: 0.3em;
+        text-align: center;
+        padding: 2rem;
+      }
+      @media (max-width: 690px) {
+        #title {
+          bottom: 15vh;
+        }
+        nav {
+          top: 18px;
+        }
+        #look {
+          bottom: 4vh;
+        }
+        h1 {
+          font-size: 42px;
+        }
+        .en {
+          margin-bottom: 3vh;
+        }
+        #next kbd {
+          display: none;
+        }
+        #back {
+          top: 20px;
+        }
+        #note {
+          font-size: 14px;
+        }
+      }
+      @media (max-height: 480px) {
+        h1 {
+          font-size: 40px;
+        }
+        .en {
+          margin-bottom: 16px;
+        }
+        #start span {
+          height: 39px;
+          width: 39px;
+        }
+        #panel {
+          bottom: 3vh;
+        }
+        nav {
+          top: 10px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+        }
+      }
+      body:not(.observe) #halo { opacity: .24; }
+      #lens {
+        background: radial-gradient(ellipse at center, transparent 48%, #03101959 99%);
+        box-shadow: inset 0 0 12vmin #0002;
+      }
+      h1 { font-size: clamp(40px, 4.4vw, 86px); letter-spacing: .18em; }
+      .en { font-size: clamp(15px, 1.44vw, 26px); letter-spacing: .15em; }
+    </style>
+  </head>
+  <body class="cover">
+    <canvas id="world"></canvas>
+    <div id="halo"></div>
+    <div id="lens"></div>
+    <div id="fade"></div>
+    <canvas id="ink" aria-label="拖动观察房间，闭眼后按住鼠标一笔绘制"></canvas>
+    <section id="title">
+      <h1>光合作用</h1>
+      <div class="en">Photosynthesis</div>
+      <button id="start">
+        <span
+          ><svg viewBox="0 0 32 32">
+            <path d="M3 16Q16 1 29 16Q16 31 3 16Z" />
+            <circle cx="16" cy="16" r="5" />
+            <path
+              d="M16 3v2M16 27v2M6 6l2 2M24 24l2 2M26 6l-2 2M6 26l2-2"
+            /></svg></span
+        >唤醒视觉
+      </button>
+    </section>
+    <div id="look">
+      <svg
+        viewBox="0 0 36 26"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+      >
+        <rect x="11" y="2" width="14" height="22" rx="7" />
+        <path d="M18 6v5M6 10l-3 3 3 3M30 10l3 3-3 3" /></svg
+      >拖动视角
+    </div>
+    <button hidden id="back">返回</button>
+    <nav>
+      <button id="hide" title="隐藏界面 (H)" aria-label="隐藏界面">
+        <svg viewBox="0 0 28 28">
+          <path d="M2 14Q14 -1 26 14Q14 29 2 14Z" />
+          <circle cx="14" cy="14" r="4.5" />
+          <path d="M4 4l20 20" />
+        </svg></button
+      ><button id="full" title="全屏 (F)" aria-label="全屏">
+        <svg viewBox="0 0 24 24">
+          <path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6" />
+        </svg>
+      </button>
+    </nav>
+    <section hidden id="panel">
+      <p id="note" aria-live="polite"></p>
+      <button id="next"><kbd>空格</kbd><span id="act"></span></button>
+    </section>
+    <div id="wait">正在唤醒光学系统…</div>
+    <!--game-->
+  </body>
+</html>
