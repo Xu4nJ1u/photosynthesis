@@ -6,7 +6,7 @@ const read = (file) => fs.readFileSync(path.join(source, file), "utf8");
 const jpg = fs.readFileSync(path.join(source, "room.jpg")).toString("base64");
 const assemble = (source) =>
   source.replace(
-    /\/\*(BRUSH|BLADES|STROKE|ROUTE|EDGES|MORSE)\*\//g,
+    /\/\*(BRUSH|BLADES|STROKE|ROUTE|EDGES|MORSE|SHAPES|VISION|BOTANY|HAND|MIRROR|OBSERVE|MOTION|VIEWPORT|MONITOR|FRAGMENTS|GLASS|REFRACTION)\*\//g,
     (_, module) => read(module.toLowerCase() + ".js"),
   );
 const prologue = assemble(
@@ -28,20 +28,27 @@ const body = text
   })
   .join("\n");
 const letter = read("letter.html").replace("<!--LETTER_TEXT-->", () => body);
-const boundary = read("boundary.html")
-  .replace("<!--LETTER-->", () => letter)
-  .replace("/*BRUSH_CHAPTER*/", () => assemble(read("boundary.js")));
-function page(title, part, note = dedication) {
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">${note}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link rel="icon" href="data:,"><style>body{margin:0;background:#03090a}</style></head><body><img id="scene" hidden alt="" src="data:image/jpeg;base64,${jpg}">${part}</body></html>`;
-}
-// Only the two playable chapters and one embedded scene go into the release.
-const opening = prologue.replace(
-  '<div id="eyeEnd" hidden>',
-  (tag) => tag + '<button id="toBoundary">进入《边界》</button>',
+const journey = assemble(read("journey.js"));
+const controller = assemble(read("boundary.js")).replace(
+  "/*JOURNEY_JS*/",
+  () => journey,
 );
-const player = (opening + boundary)
-  .replaceAll("回到手册", "回到序章")
-  .replaceAll("退出试演", "退出");
+const boundary = read("boundary.html")
+  .replace("<!--JOURNEY-->", () => read("journey.html"))
+  .replace("<!--LETTER-->", () => letter)
+  .replace("/*BRUSH_CHAPTER*/", () => controller);
+function page(title, part, note = dedication) {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">${note}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link rel="icon" href="data:,"><style>body{margin:0;background:#03090a}${read("viewport.css")}</style></head><body><img id="scene" hidden alt="" src="data:image/jpeg;base64,${jpg}">${part}</body></html>`;
+}
+// The public page contains only the playable story, not the design handbook.
+const player = (prologue + boundary).replaceAll("退出试演", "退出");
+const names = ["苏醒", "边界", "明暗", "杂音", "萌芽", "流动", "重构", "新生"];
+function chapterPage(stage) {
+  return page(`光合作用 · ${names[stage]}`, boundary).replace(
+    "<body>",
+    `<body data-chapter="${stage}">`,
+  );
+}
 function buildGame() {
   fs.mkdirSync(path.join(root, "docs"), { recursive: true });
   fs.mkdirSync(path.join(root, "dist"), { recursive: true });
@@ -49,6 +56,9 @@ function buildGame() {
     ["docs/index.html", page("光合作用", player)],
     ["dist/awakening.html", page("光合作用 · 苏醒", prologue, "")],
     ["dist/boundary.html", page("光合作用 · 边界", boundary)],
+    ...names
+      .slice(2)
+      .map((_, i) => [`dist/chapter-${i + 2}.html`, chapterPage(i + 2)]),
   ])
     fs.writeFileSync(path.join(root, file), html);
 }

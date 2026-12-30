@@ -1,0 +1,6 @@
+/* Input belongs to the scene, with no floating navigation or retry bar. */
+#iris:focus,
+#boundaryView:focus,
+#field:focus {
+  outline: none;
+}

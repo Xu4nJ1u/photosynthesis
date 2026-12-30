@@ -1,9 +1,9 @@
-// Reference positions on the 1440 × 900 storyboard frame, in illumination order.
+// From the upper right seal of the porthole to the tip of the fracture.
 const lamps = [
-  [350, 164],
-  [559, 288],
-  [498, 383],
-  [610, 450],
+  [1066, 150],
+  [918, 224],
+  [986, 308],
+  [810, 445],
 ];
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
@@ -24,7 +24,7 @@ function resample(path, step) {
   out.push(path.at(-1));
   return { out, walked };
 }
-// Pair each part of the hand-drawn line with its corresponding arm segment.
+// Pair each part of the hand-drawn line with its corresponding stretch of glass.
 // Both endpoints and both bends must occur in order, even for a sparse stroke.
 function fitRoute(path) {
   if (path.length < 2) return null;

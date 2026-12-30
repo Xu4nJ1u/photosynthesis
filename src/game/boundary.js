@@ -4,11 +4,7 @@ const el = (id) => document.getElementById(id),
   g = pad.getContext("2d"),
   image = el("scene");
 const play = el("playBoundary"),
-  blink = el("blink"),
-  controls = el("boundaryControls"),
-  leave = el("leaveBoundary"),
-  retry = el("retryBoundary"),
-  back = el("backBoundary");
+  leave = el("leaveBoundary");
 const { cos, sin, PI, hypot, abs } = Math,
   T = PI * 2,
   clamp = (v) => Math.max(0, Math.min(1, v)),
@@ -19,8 +15,6 @@ const motion = matchMedia("(prefers-reduced-motion:reduce)"),
 const nodes = Array.from({ length: 8 }, (_, i) => (i * T) / 8 - PI / 2);
 let w,
   h,
-  cx,
-  cy,
   R,
   frame,
   phase,
@@ -32,191 +26,146 @@ let w,
   miss,
   failedAt,
   view,
-  grab,
   scene,
-  lampStart;
+  sunTime = 0,
+  sunSpeed = 1,
+  tapAt = -100,
+  tapPoint,
+  dragged = false,
+  lastFrame,
+  impact,
+  wave;
+const snapDuration = 1.45,
+  waveDuration = 3.55;
+// Only the environment slows. Ink, the cursor, and the signal clock stay live.
+function advanceSun(t) {
+  const age = t - since,
+    dt = Math.max(0, t - lastFrame);
+  const target =
+    phase === "draw" || phase === "snap"
+      ? 0.2
+      : phase === "reveal"
+        ? 0.2 + 0.8 * ease(age - waveDuration)
+        : 1;
+  // A quick retry should ease out of slow motion rather than jump to full speed.
+  const blend = 1 - Math.exp(-dt / 0.105);
+  sunTime += target * dt + (sunSpeed - target) * 0.105 * blend;
+  sunSpeed += (target - sunSpeed) * blend;
+  lastFrame = t;
+}
 /*BRUSH*/
 /*STROKE*/
-/*BLADES*/
+/*REFRACTION*/
 /*ROUTE*/
+/*GLASS*/
 /*EDGES*/
 /*MORSE*/
 
-// Store paths in source pixels so a resize never moves a turn relative to its lamp.
-const screen = ([x, y], v = view) => [v.x + x * v.s, v.y + y * v.s];
-const local = ([x, y]) => [(x - view.x) / view.s, (y - view.y) / view.s];
-function camera(s, x, y, keepReachable = true) {
-  const bound = (v, screen, size) =>
-    size < screen
-      ? (screen - size) / 2
-      : Math.max(screen - size, Math.min(0, v));
-  x = bound(x, w, 1440 * s);
-  y = bound(y, h, 900 * s);
-  // Manual panning stops at a drawable margin. Releasing the pointer never moves the view.
-  if (keepReachable) {
-    const padX = Math.min(32, w * 0.09),
-      padY = Math.min(30, h * 0.075);
-    const controlsH = Math.min(h * 0.225, h * 0.05 + 68);
-    x = Math.max(
-      padX - lamps[0][0] * s,
-      Math.min(x, w - padX - lamps[3][0] * s),
-    );
-    y = Math.max(
-      padY - lamps[0][1] * s,
-      Math.min(y, h - controlsH - lamps[3][1] * s),
-    );
-  }
-  return { s, x, y };
-}
-function wideView() {
-  const s = Math.min(
-    Math.max(w / 1440, h / 900) * 1.08,
-    (w * 0.8) / 260,
-    (h * 0.69) / 286,
-  );
-  return camera(
-    s,
-    Math.max(w * 0.41 - 548 * s, w * 0.09 - 350 * s),
-    Math.max((h - 900 * s) * 0.38, h * 0.085 - 164 * s),
-  );
-}
+/*VIEWPORT*/
+const camera = roomCamera(pad, {
+  enabled: () => dlg.open && (phase === "observe" || phase === "edges"),
+  update: (next) => {
+    view = next;
+    hover = null;
+    clearTrail();
+  },
+  pen: {
+    ready: () => phase === "observe" && !!scene,
+    start: startInk,
+    move: moveInk,
+    end: endInk,
+    cancel: cancelInk,
+  },
+});
+const screen = (p) => view.point(p);
+const local = (p) => view.local(p);
 const letter = el("lightLetter");
-let holdTimer = null;
-function cancelHold() {
-  clearTimeout(holdTimer);
-  holdTimer = null;
-}
-function holdLamp() {
-  cancelHold();
-  holdTimer = setTimeout(() => {
-    resetInput();
-    letter.showModal();
-    letter.scrollTop = 0;
-  }, 1200);
-}
-function atLamp(point) {
-  return (
-    phase === "edges" &&
-    now() - since >= 2.5 &&
-    distance(point, deskPosition()) <= 25
-  );
-}
 function resetInput() {
-  cancelHold();
-  const pointer = id;
   id = null;
-  if (pointer !== null && pad.hasPointerCapture(pointer))
-    pad.releasePointerCapture(pointer);
   hover = null;
   clearTrail();
 }
-function resize() {
+function resize(pose) {
   if (!dlg.open) return;
   resetInput();
-  if (phase === "draw") {
-    stroke = [];
-    seedStart = now();
-    released = null;
-  }
   w = pad.clientWidth;
   h = pad.clientHeight;
-  cx = w / 2;
-  cy = h * 0.466;
+  wave = null;
   R = Math.min(w * 0.315, h * 0.267);
   const d = Math.min(2, devicePixelRatio);
   pad.width = Math.round(w * d);
   pad.height = Math.round(h * d);
   g.setTransform(d, 0, 0, d, 0, 0);
-  view = wideView();
+  camera.resize(w, h, pose);
+
+  // Resizing the backing store clears it, even when the next frame is paused.
+  if (phase === "observe" && scene) {
+    g.fillStyle = "#000";
+    g.fillRect(0, 0, w, h);
+    g.save();
+    view.clip(g);
+    room(scene.soft);
+    sunOnGlass(view, sunTime);
+    g.restore();
+  }
 }
 function enter(next) {
   resetInput();
   phase = next;
   dlg.dataset.phase = next;
   since = now();
-
-  controls.hidden = !["observe", "draw", "edges"].includes(next);
-  blink.hidden = next === "edges";
-  blink.querySelector("span").textContent = next === "draw" ? "睁眼" : "闭眼";
-  retry.hidden = next !== "edges";
-  back.hidden = (!play && !el("toBoundary")) || next !== "edges";
-
-  if (next === "draw") {
-    seedStart = since;
-    released = null;
-    stroke = [];
-    failedAt = miss ? since : -100;
-  }
-  if (next === "observe") {
-    stroke = [];
-    lampStart = since;
-  }
+  if (next === "edges") wave = null;
   pad.focus({ preventScroll: true });
 }
-function init() {
+function init(pose = {}, sunStart) {
   cancelAnimationFrame(frame);
   if (!dlg.open) dlg.showModal();
+  camera.reset();
+  phase = null;
+  tapAt = failedAt = -100;
+  sunSpeed = 1;
   miss = 0;
   match = null;
   released = null;
   stroke = [];
   leave.hidden = !play;
-  resize();
-  if (!scene && image.naturalWidth) scene = roomLayers(image);
+  resize(pose);
+  if (!scene && image.naturalWidth)
+    scene = image.roomLayers ?? roomLayers(image);
+  lastFrame = now();
+  sunTime = sunStart === undefined ? 0 : lastFrame - sunStart;
   enter("observe");
+  seedStart = since;
   tick();
 }
 function close() {
   cancelAnimationFrame(frame);
   resetInput();
+  camera.reset();
+  wave = null;
   dlg.close();
 }
-function toggle() {
-  if (phase === "observe") {
-    enter("closing");
-  } else if (phase === "draw") {
-    if (id === null) releaseSeed(now());
-    stroke = [];
-    enter("reopening");
-  }
-}
-if (play) play.onclick = init;
-blink.onclick = toggle;
-leave.onclick = back.onclick = close;
-retry.onclick = init;
+if (play) play.onclick = () => init();
+leave.onclick = close;
 el("foldLetter").onclick = () => letter.close();
-letter.onclose = () => pad.focus({ preventScroll: true });
+letter.onclose = () => {
+  const open = [...document.querySelectorAll("dialog[open]")].at(-1);
+  open?.querySelector("canvas")?.focus({ preventScroll: true });
+};
 letter.onkeydown = (e) => {
   if (e.key === "Enter" && e.repeat) e.preventDefault();
 };
-pad.oncontextmenu = (e) => {
-  if (atLamp(position(e))) e.preventDefault();
-};
-pad.onkeydown = (e) => {
-  if (
-    e.key !== "Enter" ||
-    id !== null ||
-    phase !== "edges" ||
-    now() - since < 2.5
-  )
-    return;
-  e.preventDefault();
-  if (!e.repeat) holdLamp();
-};
-pad.onkeyup = (e) => {
-  if (e.key === "Enter" && id === null) cancelHold();
-};
-pad.onblur = cancelHold;
-window.addEventListener("blur", cancelHold);
+window.addEventListener("blur", () => {
+  clearTimeout(letterHold);
+  letterHold = null;
+});
+let letterHold = null;
+function openLetter() {
+  letter.showModal();
+  letter.scrollTop = 0;
+}
 // Some touch browsers suppress the first native click following a drawing gesture.
-for (const button of [
-  blink,
-  retry,
-  leave,
-  back,
-  el("toBoundary"),
-  el("foldLetter"),
-]) {
+for (const button of [leave, el("foldLetter")]) {
   if (!button) continue;
   button.addEventListener(
     "touchend",
@@ -239,13 +188,7 @@ dlg.oncancel = (e) => {
   if (play) close();
   else init();
 };
-dlg.addEventListener("keydown", (e) => {
-  if (e.code !== "Space" || (e.target.closest("button") && e.target !== blink))
-    return;
-  e.preventDefault();
-  if (!e.repeat) toggle();
-});
-window.addEventListener("resize", resize);
+window.addEventListener("resize", () => resize());
 image.addEventListener("load", () => {
   if (dlg.open && !scene) {
     scene = roomLayers(image);
@@ -253,108 +196,70 @@ image.addEventListener("load", () => {
   }
 });
 
-function position(e) {
-  const rect = pad.getBoundingClientRect();
-  return [e.clientX - rect.left, e.clientY - rect.top];
-}
-pad.onpointerdown = (e) => {
-  if (
-    e.button !== 0 ||
-    id !== null ||
-    !["observe", "draw", "edges"].includes(phase)
-  )
-    return;
-  pad.focus({ preventScroll: true });
+function startInk(p, e) {
+  enter("draw");
   id = e.pointerId;
-  pad.setPointerCapture(id);
-  clearTrail();
-  hover = null;
-  const point = position(e);
-  if (phase === "draw") {
+  dragged = false;
+  stroke = [local(p)];
+  tapAt = failedAt = -100;
+}
+function moveInk(p) {
+  const q = local(p);
+  if (!dragged && distance(q, stroke[0]) * view.s > 4) {
+    dragged = true;
     releaseSeed(now());
-    stroke = [local(point)];
-    failedAt = -100;
-    return;
   }
-  grab = { point, view };
-  cancelHold();
-  if (atLamp(point)) holdLamp();
-};
-pad.onpointermove = (e) => {
-  if (id !== null && id !== e.pointerId) return;
-  const point = position(e);
-  if (phase === "draw") {
-    const samples = e.getCoalescedEvents?.(),
-      batch = samples?.length ? samples : [e],
-      t = now();
-    for (const sample of batch) {
-      const p = position(sample);
-      if (id !== null) stroke.push(local(p));
-      else if (e.pointerType !== "touch") {
-        hover = p;
-        emit(...p, t - clamp((e.timeStamp - sample.timeStamp) / 1000));
-      }
-    }
-  } else if (id !== null) {
-    if (holdTimer !== null) {
-      if (distance(grab.point, point) <= 8) return;
-      cancelHold();
-    }
-    view = camera(
-      grab.view.s,
-      grab.view.x + point[0] - grab.point[0],
-      grab.view.y + point[1] - grab.point[1],
-      phase === "observe",
-    );
-  }
-};
-pad.onpointerleave = () => {
-  hover = null;
-  clearTrail();
-};
-pad.onpointercancel = pad.onlostpointercapture = (e) => {
-  if (e.pointerId === id) {
-    resetInput();
-    seedStart = now();
+  if (distance(q, stroke.at(-1)) * view.s > 0.35 && stroke.length < 5000)
+    stroke.push(q);
+}
+function cancelInk() {
+  stroke = [];
+  if (dragged) seedStart = now();
+  enter("observe");
+}
+function endInk(p, e) {
+  moveInk(p);
+  const end = local(p);
+  if (!dragged) {
+    // A stationary click gives a glimmer, never a failed attempt.
+    tapPoint = end;
+    tapAt = now();
     stroke = [];
-  }
-};
-pad.onpointerup = (e) => {
-  if (id !== e.pointerId) return;
-  const point = position(e);
-  id = null;
-  cancelHold();
-  if (phase !== "draw") return;
-  stroke.push(local(point));
-  match = fitRoute(stroke);
-  if (!match) {
+  } else {
+    if (distance(end, stroke.at(-1)) > 0) stroke.push(end);
+    match = fitRoute(stroke);
+    if (match) {
+      impact = end;
+      enter("snap");
+      return;
+    }
     miss++;
     failedAt = seedStart = now();
-    hover = e.pointerType === "touch" ? null : point;
-    return;
   }
-  enter("snap");
+  enter("observe");
+  if (e.pointerType !== "touch" && view.contains(p)) hover = p;
+}
+pad.onpointermove = (e) => {
+  if (
+    phase !== "observe" ||
+    e.pointerType === "touch" ||
+    camera.busy() ||
+    e.buttons
+  )
+    return;
+  const rect = pad.getBoundingClientRect();
+  const p = [e.clientX - rect.left, e.clientY - rect.top];
+  hover = view.contains(p) ? p : null;
+  if (hover) emit(...p, now());
+  else clearTrail();
+};
+pad.onpointerleave = pad.onblur = () => {
+  hover = null;
+  clearTrail();
 };
 
 function room(layer) {
-  g.drawImage(layer, view.x, view.y, 1440 * view.s, 900 * view.s);
-}
-function sequence(t, i, slow = false) {
-  const step = slow ? 0.79 : 0.53;
-  const duration = 4 * step + 1.18;
-  const playhead = (t % duration) - 0.16 - i * step;
-  const linger = slow && i > 0 && i < 3 ? 0.5 : 0;
-  return ease(playhead / 0.22) * (1 - ease((playhead - 0.32 - linger) / 0.61));
-}
-function contacts(t) {
-  const r = Math.max(22, Math.min(55, view.s * 30));
-  for (const [i, p] of lamps.entries()) {
-    const [x, y] = screen(p),
-      v = sequence(t, i, miss > 0);
-    light("gray", x, y, r * 1.65, 0.18 + 0.36 * v);
-    light("gray", x, y, r * 0.82, 0.28 + 0.65 * v);
-    light("gray", x, y, r * 0.38, 0.07 + 0.76 * v);
-  }
+  g.drawImage(layer, ...view.rect);
 }
 function ink(path, alpha = 1) {
   g.save();
@@ -383,7 +288,7 @@ function fragments(a, b, t, strength) {
     );
   }
 }
-function memory(t, age, success = false) {
+function drawFocus(t, age) {
   const elapsed = t - failedAt,
     down = id !== null,
     slow = miss > 0;
@@ -399,54 +304,78 @@ function memory(t, age, success = false) {
   g.save();
   g.globalCompositeOperation = "lighter";
 
+  const echoTime = sweepTime(elapsed / 1.32);
+  const focus = down
+    ? reduced()
+      ? 1
+      : ease(age / 0.24)
+    : slow
+      ? 0.58 * (1 - ease((elapsed - 2.5) / 3))
+      : 0;
   for (const [i, p] of lamps.entries()) {
     const [x, y] = screen(p),
       endpoint = i === 0 || i === 3;
     const near = cursor ? ease(1 - distance(cursor, [x, y]) / 78) : 0;
     const held = down && stroke.some((q) => distance(q, p) < 38);
-    const echo = slow ? sequence(elapsed, i, true) : sequence(age, i);
+    const echo = slow ? sunlight(echoTime, i) : 0;
     const fade = ease((age - 2.6) / 2.3);
     let power =
       (endpoint ? 0.55 : 0.5 - 0.34 * fade) + near * 0.56 + (held ? 0.4 : 0);
-    if (!down && !success)
-      power += echo * (slow ? 0.79 : 0.55 * (1 - ease((age - 2.8) / 0.5)));
+    if (!down) power += echo * 0.63;
     if (reached && i === start) power = 0.09;
     if (reached && i === end) power = 1.65;
-    if (success) power = 1.2;
-    light("gold", x, y, 26 + 15 * power, 0.58 * power);
+    power = power * focus + (down ? 0 : near * 0.24);
+    if (t - tapAt < 0.52 && distance(tapPoint, p) * view.s < 30)
+      power += 0.65 * (1 - ease((t - tapAt) / 0.52));
+    light(
+      "gold",
+      x,
+      y,
+      Math.min(1, view.s * 2) * (26 + 15 * power),
+      0.58 * power,
+    );
     light("hot", x, y, 7 + 6 * power, power);
-    if (!success && !down && (miss >= 2 || age > 15) && !endpoint) {
+    if (!down && miss >= 2 && elapsed < 5 && !endpoint) {
       const hint = reduced() ? 0.78 : 0.62 + 0.26 * cos(t * 2.8);
       fragments(p, lamps[i - 1], reduced() ? 0 : t, hint);
       fragments(p, lamps[i + 1], reduced() ? 0 : t, hint);
     }
   }
   g.restore();
-  if (success) return;
 
-  brush(t, cursor && cursor.map((n) => n / R));
+  if (!down && t - tapAt < 0.4)
+    light(
+      "core",
+      ...screen(tapPoint),
+      12,
+      0.48 * (1 - ease((t - tapAt) / 0.4)),
+    );
+  if (!camera.busy() || down) brush(t, cursor && cursor.map((n) => n / R));
   if (down) ink(stroke);
-  else if (elapsed < 0.82) ink(stroke, 1 - ease(elapsed / 0.82));
-}
-function shutter(k, draw) {
-  if (k >= 1) {
-    draw();
-    return;
+  else if (elapsed < 0.82) {
+    const f = ease(elapsed / 0.82);
+    ink(stroke, (1 - f) ** 2);
+    if (!reduced()) {
+      for (
+        let i = 0;
+        i < stroke.length;
+        i += Math.max(1, Math.ceil(stroke.length / 42))
+      ) {
+        const [x, y] = screen(stroke[i]);
+        light(
+          "core",
+          x + sin(3 * i) * 8 * f,
+          y - (5 + 8 * abs(cos(i))) * f,
+          3.5,
+          0.6 * (1 - f),
+        );
+      }
+    }
   }
-  if (k <= 0) return;
-  g.save();
-  g.translate(cx, cy);
-  // Fade the seams at full closure. Light reappears only through the aperture.
-  g.globalAlpha = ease(k / 0.15);
-  const gap = blades(k);
-  g.globalAlpha = 1;
-  g.clip(gap);
-  g.translate(-cx, -cy);
-  draw();
-  g.restore();
 }
+// This is the next puzzle's small ripple on the floor, not the repair wave.
 function ripple(age) {
-  const [x, y] = screen([670, 792]);
+  const [x, y] = screen([636, 790]);
   const u = reduced() ? 0.34 : (age % 4.4) / 4.4;
   g.save();
   g.translate(x, y);
@@ -464,96 +393,100 @@ function ripple(age) {
   }
   g.restore();
 }
-// All of the repair happens with the eyes closed, including the last light pulse.
-function repair(t, age) {
+// Absorb the stroke in drawing order, then carry its last glint from the
+// snapped vertex to the precise point where the finger or mouse lifted.
+function repair(age) {
   const warp = reduced() ? 1 : ease(age / 0.77);
-  const fade = 1 - ease((age - 0.96) / 0.32);
+  const flow = ease((age - 0.77) / 0.53);
+  const points = match.snap;
+  const head = flow * (points.length - 1);
+  const i = Math.min(points.length - 2, Math.floor(head));
+  const moving = mix(points[i], points[i + 1], head - i);
+  if (age < 0.77) ink(match.out.map((p, i) => mix(p, points[i], warp)));
+  else if (flow < 1) ink([moving, ...points.slice(i + 1)], 1 - 0.4 * flow);
   g.save();
-  g.globalAlpha = fade;
-  memory(t, age, true);
-  g.restore();
-  ink(
-    match.out.map((p, i) => mix(p, match.snap[i], warp)),
-    fade,
-  );
-  if (!reduced() && age > 0.77) {
-    const index = ease((age - 0.77) / 0.4) * (match.snap.length - 1);
-    const i = Math.min(match.snap.length - 2, Math.floor(index));
-    const p = screen(mix(match.snap[i], match.snap[i + 1], index - i));
-    light("core", ...p, 28, fade * ease((age - 0.77) / 0.06));
+  g.globalCompositeOperation = "lighter";
+  const reverse = distance(points[0], lamps[3]) < 1;
+  for (let j = 0; j < 4; j++) {
+    const [x, y] = screen(lamps[reverse ? 3 - j : j]);
+    const v =
+      (0.35 + 0.6 * ease((warp - j * 0.16) / 0.42)) *
+      (1 - ease((flow - j / 3 + 0.12) / 0.2));
+    light("gold", x, y, 22, v * 0.62);
+    light("hot", x, y, 8, v);
   }
+  if (age >= 0.77) {
+    const [x, y] = screen(mix(moving, impact, ease((flow - 0.86) / 0.14)));
+    const pinch = ease((age - 1.3) / 0.15);
+    light("mist", x, y, 44 - 29 * pinch, 0.39);
+    light("core", x, y, 21 - 14 * pinch, 0.92);
+    light("gray", x, y, 7 - 4 * pinch, 1);
+  }
+  g.restore();
+}
+function unfocusedRoom() {
+  room(scene.soft);
+  sunOnGlass(view, sunTime);
+}
+function restoredRoom() {
+  room(scene.edges);
+  sunOnGlass(view, sunTime, true);
 }
 function tick() {
   if (!dlg.open) return;
   const t = now(),
     age = t - since;
+  advanceSun(t);
   g.fillStyle = "#000";
   g.fillRect(0, 0, w, h);
+  g.save();
+  view.clip(g);
   if (scene)
     switch (phase) {
       case "observe":
-        room(scene.soft);
-        contacts(t - lampStart);
+      case "draw":
+        unfocusedRoom();
+        drawFocus(t, age);
         break;
-      case "closing": {
-        const open = reduced() ? 0 : 1 - ease(age / 0.63);
-        shutter(open, () => {
-          room(scene.soft);
-          contacts(t - lampStart);
-        });
-        // Retain the four lights where the blades just passed them.
-        if (!reduced() && age < 0.67) {
-          const radius = (hypot(cx, h - cy) + R * 0.05 + 2) * open;
-          for (const p of lamps) {
-            const [x, y] = screen(p),
-              v = ease((hypot(x - cx, y - cy) - radius) / 32);
-            light("gold", x, y, 34, 0.31 * v);
-            light("hot", x, y, 10, 0.53 * v);
-          }
+      case "snap":
+        unfocusedRoom();
+        repair(age);
+        if (age >= snapDuration) enter("reveal");
+        break;
+      case "reveal":
+        if (age < waveDuration) {
+          wave ??= createRefraction(scene, view, impact);
+          wave.draw(age / waveDuration, sunTime);
+          const k = 1 - ease(age / 0.36);
+          light("core", ...screen(impact), 8 + 16 * (1 - k), k);
+        } else {
+          restoredRoom();
+          if (age >= waveDuration + 1) enter("edges");
         }
-        if (age >= (reduced() ? 0.1 : 0.67)) {
-          enter("draw");
-          memory(t, 0);
+        break;
+      case "edges": {
+        restoredRoom();
+        ripple(age);
+        if (age >= 9.5 && !camera.busy() && playerJourney) {
+          g.restore();
+          close();
+          playerJourney.start(2);
+          return;
         }
         break;
       }
-      case "reopening":
-        shutter(reduced() ? 1 : ease(age / 0.46), () => {
-          room(scene.soft);
-          contacts(age);
-        });
-        if (age >= (reduced() ? 0.1 : 0.46)) enter("observe");
-        break;
-      case "draw":
-        memory(t, age);
-        break;
-      case "snap":
-        repair(t, age);
-        if (age >= 1.31) enter("reveal");
-        break;
-      case "reveal":
-        shutter(reduced() ? 1 : ease(age / 1.15), () => room(scene.edges));
-        if (age >= (reduced() ? 0.12 : 1.15)) enter("edges");
-        break;
-      case "edges":
-        room(scene.edges);
-        ripple(age);
-        deskSignal(age);
-        break;
     }
-  if (phase === "draw" || released) seedLight(t);
+  if (phase === "observe" || phase === "draw" || released) seedLight(t);
+  g.restore();
   frame = requestAnimationFrame(tick);
 }
-if (!play) {
-  const forward = el("toBoundary");
-  if (forward) {
-    forward.onclick = () => {
-      el("eyeReturn").click();
-      init();
-    };
-    back.onclick = () => {
-      close();
-      el("eyeAgain").click();
-    };
-  } else init();
+/*JOURNEY_JS*/
+const playerJourney = mountJourney();
+if (!play && !document.body.dataset.chapter) {
+  const iris = el("iris");
+  if (iris)
+    iris.addEventListener("enter-boundary", () =>
+      init(iris.roomPose, iris.sunStart),
+    );
+  else init();
 }

@@ -40,22 +40,29 @@ function signal(code, t, x, y, size) {
   light("gray", x, y, size * 2.9, v * 0.26);
   light("gray", x, y, size, v * 0.92);
 }
-// Time is measured from the most recent uninterrupted rest in the closed-eye view.
+// Time is measured from the most recent uninterrupted rest while tracing the highlights.
 let seedStart = 0,
   released = null;
 function seedPose(t) {
   if (t < 1.65) return null;
   const [x, y] = screen(lamps[3]);
-  const k = Math.min(1.3, Math.max(0.75, Math.min(w, h) / 650));
-  const spotY = y > h * 0.64 && x > w * 0.64 ? h * 0.24 : h * 0.73;
+  const [left, top, width, height] = view.frame;
+  const k = Math.min(1.3, Math.max(0.55, height / 650));
+  const spotY =
+    top +
+    height * (y > top + height * 0.64 && x > left + width * 0.64 ? 0.24 : 0.73);
   const u = reduced() ? 1 : clamp((t - 1.65) / 2.85);
   const rest = (1 - u) ** 2,
     gust = sin(PI * u) ** 2;
   return {
-    x: w * 0.81 + (w * 0.19 + 45 * k) * rest + 16 * k * gust * sin(2 * PI * u),
+    x:
+      left +
+      width * 0.81 +
+      (width * 0.19 + 45 * k) * rest +
+      16 * k * gust * sin(2 * PI * u),
     y:
       spotY -
-      Math.min(h * 0.19, 125) * rest -
+      Math.min(height * 0.19, 125) * rest -
       24 * k * gust * sin(2.4 * PI * u),
     angle: reduced()
       ? 0.45
@@ -106,7 +113,8 @@ function seedBody(p, fade) {
 // makes the same short streak at 30 fps and at 120 fps.
 function releaseSeed(t) {
   const pose = seedPose(t - seedStart);
-  if (pose && pose.x < w + 8 * pose.k) released = { pose, at: t };
+  if (pose && pose.x < view.frame[0] + view.frame[2] + 8 * pose.k)
+    released = { pose, at: t };
   seedStart = Infinity;
 }
 function seedLight(t) {
@@ -153,21 +161,5 @@ function seedLight(t) {
   }
   g.restore();
 }
-const deskPosition = () => screen([454, 540]);
-function deskSignal(age) {
-  if (age < 2.5) return;
-  const [x, y] = deskPosition();
-  const r = Math.min(21, Math.max(15, view.s * 18));
-  // Set the small light apart from the bright Sobel contours behind it.
-  const shade = g.createRadialGradient(x, y, 0, x, y, r * 1.7);
-  shade.addColorStop(0, "#020708f2");
-  shade.addColorStop(0.45, "#020708a0");
-  shade.addColorStop(1, "#02070800");
-  g.save();
-  g.globalAlpha = ease((age - 2.5) / 0.32);
-  g.fillStyle = shade;
-  g.fillRect(x - 2 * r, y - 2 * r, 4 * r, 4 * r);
-  light("gray", x, y, r * 0.61, reduced() ? 0.92 : 0.34);
-  g.restore();
-  signal(deskCode, age - 2.5, x, y, r);
-}
+// The second Morse stream lives in the final chapter, after the mirror has
+// been wiped and the robot has seen itself, never on Chapter 1's cabinet.

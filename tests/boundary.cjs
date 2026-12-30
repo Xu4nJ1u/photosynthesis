@@ -31,11 +31,11 @@ for (const path of [
   lamps,
   lamps.slice().reverse(),
   [
-    [342, 179],
-    [470, 218],
-    [541, 289],
-    [511, 380],
-    [616, 460],
+    [1056, 160],
+    [1002, 177],
+    [926, 230],
+    [975, 310],
+    [817, 450],
   ],
 ])
   assert(fitRoute(path));
@@ -118,18 +118,76 @@ async function step(p, ms, phase) {
     `${phase}, ${errors.join(",")}`,
   );
 }
-async function targets(p) {
-  // Locate the four afterimages from actual canvas pixels, independently of the camera math.
-  return p.locator("#boundaryView").evaluate((c) => {
+function roomFrame({ width, height }) {
+  const s = Math.min(width / 1440, height / 900);
+  return { s, x: (width - 1440 * s) / 2, y: (height - 900 * s) / 2 };
+}
+function project(p, [u, v]) {
+  const { x, y, s } = roomFrame(p.viewportSize());
+  return [x + u * s, y + v * s];
+}
+function projectedLamps(p, zoom = 1, [dx, dy] = [0, 0], pivot) {
+  const { width, height } = p.viewportSize();
+  const [cx, cy] = pivot ?? [width / 2, height / 2];
+  return lamps.map((lamp) => {
+    const [x, y] = project(p, lamp);
+    return [cx + (x - cx) * zoom + dx, cy + (y - cy) * zoom + dy];
+  });
+}
+function checkLamps(points, expected) {
+  assert.equal(points.length, lamps.length, JSON.stringify(points));
+  for (const [i, [x, y]] of points.entries()) {
+    const [u, v] = expected[i];
+    assert(
+      Math.hypot(x - u, y - v) < 2,
+      `灯 ${i + 1} 应在 (${u}, ${v})，实际在 (${x}, ${y})`,
+    );
+  }
+}
+async function readLamps(p, observe = true) {
+  // Isolate pulsing white lights from the stationary grayscale room over one
+  // cycle. Keep pixel buffers in the page, including on high-DPI touch screens.
+  const sample = await p.locator("#boundaryView").evaluateHandle((c) => ({
+    c,
+    read: () => c.getContext("2d").getImageData(0, 0, c.width, c.height).data,
+  }));
+  if (observe) {
+    // One full pass of sunlight across all four facets (4.36 s).
+    for (let i = 0; i < 15; i++) {
+      await p.clock.fastForward(300);
+      await sample.evaluate((s) => {
+        const data = s.read();
+        s.low ??= new Uint8Array(data.length / 4).fill(255);
+        s.high ??= new Uint8Array(data.length / 4);
+        for (let j = 0; j < s.low.length; j++) {
+          const red = data[j * 4];
+          s.low[j] = Math.min(s.low[j], red);
+          s.high[j] = Math.max(s.high[j], red);
+        }
+      });
+    }
+  }
+  const points = await sample.evaluate(({ c, read, low, high }) => {
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const { width: w, height: h } = c,
-      data = c.getContext("2d").getImageData(0, 0, w, h).data,
+      data = low ? null : read(),
+      // On a narrow screen two adjacent lamps may be just 29 CSS pixels apart.
+      scale = Math.min(w / 1440, h / 900),
+      radius = Math.min(25, scale * 65),
       found = [];
     for (let y = 0; y < h; y++)
       for (let x = 0; x < w; x++) {
-        const i = (y * w + x) * 4;
-        if (data[i] > 85 && data[i] > data[i + 2] + 8) {
+        const j = y * w + x,
+          i = j * 4;
+        // Normalize the pulse by available headroom to cancel background gradients.
+        const lit = low
+          ? still ? high[j]>135 : high[j] - low[j] > 0.65 * (255 - low[j])
+          : data[i] > 85 && data[i] > data[i + 2] + 8;
+        if (lit) {
+          // The drifting seed also pulses during observation, below the glass.
+          if (x > w / 2 + 300 * scale && y > h / 2 - 40 * scale) continue;
           let b = found.find(
-            (q) => Math.hypot(q[0] / q[2] - x, q[1] / q[2] - y) < 25,
+            (q) => Math.hypot(q[0] / q[2] - x, q[1] / q[2] - y) < radius,
           );
           if (!b) {
             b = [0, 0, 0];
@@ -145,6 +203,31 @@ async function targets(p) {
       ((y / n + 0.5) * c.clientHeight) / h,
     ]);
   });
+  await sample.dispose();
+  assert.equal(points.length, lamps.length, JSON.stringify(points));
+  await reachable(p, points);
+  return points;
+}
+async function targets(p, expected = projectedLamps(p)) {
+  const points = await readLamps(p, true);
+  checkLamps(points, expected);
+  return points;
+}
+async function wheel(p, deltaY, [clientX, clientY]) {
+  // Dispatch synchronously so the paused clock never races the compositor.
+  await p.dispatchEvent("#boundaryView", "wheel", { deltaY, clientX, clientY });
+}
+async function phaseIs(p, phase) {
+  assert.equal(await p.getAttribute("#boundary", "data-phase"), phase);
+}
+async function pan(p, from, to) {
+  await p.mouse.move(...from);
+  await p.mouse.down({ button: "right" });
+  await phaseIs(p, "observe");
+  await p.mouse.move(...to, { steps: 4 });
+  await phaseIs(p, "observe");
+  await p.mouse.up({ button: "right" });
+  await phaseIs(p, "observe");
 }
 async function draw(p, list, touch = false, wobble = 0, hold = false) {
   const pts = [list[0]];
@@ -204,7 +287,6 @@ async function lightAt(p, x, y) {
   );
 }
 async function reachable(p, pts) {
-  assert.equal(pts.length, 4);
   assert(
     await p.evaluate(
       (points) =>
@@ -216,11 +298,68 @@ async function reachable(p, pts) {
     JSON.stringify(pts),
   );
 }
-async function finish(p) {
-  await step(p, 1350, "reveal");
-  await step(p, 1400, "edges");
-  const edges = await p.locator("#boundaryView").evaluate((c) => {
-    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+// Compare the same room pixels with the final edge image, away from the ink
+// and glints. The stroke direction determines which end clears first.
+async function ripple(p, path, snap = async () => {}) {
+  const sample = await p.locator("#boundaryView").evaluateHandle((c, path) => {
+    const ctx = c.getContext("2d");
+    // Sample just beyond each endpoint, on the side facing away from the line.
+    const ends = [path[0], path.at(-1)];
+    return () => ends.map(([x, y], k) => {
+      const side = Math.sign(x - ends[1 - k][0]);
+      const data = ctx.getImageData(Math.round(x + side * 39) - 12, Math.round(y) - 20, 24, 40).data;
+      return Array.from(data.filter((_, i) => i % 4 === 1));
+    });
+  }, path);
+  const read = () => sample.evaluate((get) => get());
+  const soft = await read();
+  await step(p, 90, "reveal");
+  const early = [];
+  for (const ms of [218, 318, 318]) {
+    await step(p, ms, "reveal");
+    early.push(await read());
+    if (early.length === 2) await snap("12   收笔处泛起涟漪");
+  }
+  await step(p, 1132, "reveal");
+  const later = await read();
+  await snap("13   涟漪向外扩散 · 轮廓逐渐清晰");
+  await step(p, 1400, "reveal");
+  const restored = await read();
+  await step(p, 1000, "edges");
+  const full = await read();
+  await sample.dispose();
+  const error = (frame) => full.map((end, k) =>
+    end.reduce((sum, v, i) => sum + Math.abs(v - frame[k][i]), 0) / end.length,
+  );
+  const base = error(soft);
+  assert(base.every((v) => v > 2), "两端的柔焦背景应与边缘图有明显差别");
+  const progress = early.map(error);
+  assert(
+    progress.some(([start, last]) => start > base[0] * 0.6 && last < base[1] * 0.4),
+    `收笔处应先变清晰 ${JSON.stringify({ base, progress })}`,
+  );
+  assert(error(later).every((v, k) => v < base[k] * 0.4), "涟漪应扩散到起笔处");
+  assert(error(restored).every((v, k) => v < base[k] * 0.2), "恢复常速时应保持清晰");
+}
+async function finish(p, elapsed = 0, path) {
+  await step(p, 1400 - elapsed - 32, "snap");
+  if (path) await ripple(p, path);
+  else {
+    await step(p, 90, "reveal");
+    await step(p, 4350, "reveal");
+    await step(p, 150, "edges");
+  }
+  // Count only the room. Letterboxing must not dilute the edge density.
+  const edges = await p.locator("#boundaryView").evaluate((c, { x, y, s }) => {
+    const dpr = c.width / c.clientWidth;
+    const d = c
+      .getContext("2d")
+      .getImageData(
+        Math.ceil(x * dpr),
+        Math.ceil(y * dpr),
+        Math.floor(1440 * s * dpr),
+        Math.floor(900 * s * dpr),
+      ).data;
     let white = 0,
       dark = 0;
     for (let i = 0; i < d.length; i += 4) {
@@ -228,7 +367,7 @@ async function finish(p) {
       if (d[i] < 25) dark++;
     }
     return [(white * 4) / d.length, (dark * 4) / d.length];
-  });
+  }, roomFrame(p.viewportSize()));
   assert(edges[0] > 0.005 && edges[1] > 0.38, JSON.stringify(edges));
   console.log("边缘图亮线与暗部比例", edges);
 }
@@ -236,37 +375,6 @@ const letterText = fs
   .readFileSync("../src/game/letter.txt", "utf8")
   .trim()
   .replaceAll("\r\n", "\n");
-async function verifyLetter(p) {
-  const dialog = p.locator("#lightLetter");
-  assert(await dialog.isVisible());
-  await dialog.evaluate(async (d) => {
-    await Promise.all(d.getAnimations().map((a) => a.finished));
-  });
-  assert.equal(
-    await dialog
-      .locator("p")
-      .evaluateAll((lines) => lines.map((l) => l.textContent).join("\n\n")),
-    letterText,
-  );
-  assert.doesNotMatch(
-    await dialog.innerText(),
-    /幸得先生|向光而长|THANKS|XYJ|[−·]/,
-  );
-  assert(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth));
-}
-async function verifyLightOnly(p) {
-  assert(await p.isHidden("#lightLetter"));
-  assert.equal(await p.locator("#lightLetter .radio").count(), 0);
-  assert.deepEqual(
-    await p.locator("dialog[open]").evaluateAll((a) => a.map((x) => x.id)),
-    ["boundary"],
-  );
-  assert(
-    !/幸得先生|向光而长|THANKS|XYJ|我画下一个圆/.test(
-      await p.locator("body").innerText(),
-    ),
-  );
-}
 async function desktop(b) {
   const p = await open(b),
     shots = [];
@@ -279,139 +387,75 @@ async function desktop(b) {
   await step(p, 350, "observe");
   const initial = await center(p, 17);
   await snap("01   原来的视角");
-  await step(p, 4250, "observe");
+  assert.equal(
+    await p.locator("#boundary .roomTools, #retryBoundary, #backBoundary, #blink").count(),
+    0,
+  );
+  const points = projectedLamps(p);
+  await step(p, 1200, "observe");
   assert.deepEqual(await center(p, 17), initial, "等待时镜头发生变化");
-  await snap("02   四灯轮亮 · 镜头静止");
-  await p.keyboard.press("Space");
-  await step(p, 320, "closing");
-  await snap("03   残影留在原位");
-  await step(p, 360, "draw");
-  await step(p, 360, "draw");
-  await snap("04   闭眼 · 纯黑底色");
-  const before = await targets(p);
-  await reachable(p, before);
-  const untouched = await p.locator("#boundaryView").evaluate((c) => {
-    const ctx = c.getContext("2d"),
-      d = ctx.getImageData(0, 0, c.width, c.height).data;
-    let n = 0;
-    for (let i = 0; i < d.length; i += 4)
-      if (!d[i] && !d[i + 1] && !d[i + 2]) n++;
-    return (n * 4) / d.length;
-  });
-  assert(untouched > 0.975, `黑底占比 ${untouched}`);
-  await step(p, 1920, "draw");
-  await snap("05   一颗种子从画外飘来");
-  await step(p, 2208, "draw");
-  await snap("06   种子停稳 · 微光闪烁");
+  await snap("02   日光掠过玻璃 · 镜头静止");
+  await step(p, 720, "observe");
+  await snap("03   一颗种子从画外飘来");
+  await step(p, 2240, "observe");
+  await snap("04   种子停稳 · 微光闪烁");
   const high = await lightAt(p, 1120 * 0.81, 700 * 0.73);
-  await step(p, 700, "draw");
+  await step(p, 700, "observe");
   const low = await lightAt(p, 1120 * 0.81, 700 * 0.73);
   assert(high > low + 35, `种子明暗 ${high} / ${low}`);
-  await p.mouse.move(...before[0]);
+  await p.mouse.move(...project(p, [454, 540]));
   await p.mouse.down();
+  await phaseIs(p, "draw");
+  await p.mouse.move(...project(p, [510, 555]), { steps: 6 });
   await step(p, 180, "draw");
-  await snap("07   落笔 · 绒毛化成流光");
-  await p.mouse.up();
+  await snap("05   左键落笔 · 绒毛化成流光");
   await step(p, 260, "draw");
-  await snap("08   余光随风散开");
+  await snap("06   日光放慢 · 余光散开");
+  const soft = await center(p, 17);
+  assert.deepEqual(soft, initial, "绘制时应保留原来的柔焦房间");
+  assert(soft.some((v, i) => i % 4 === 0 && v > 5), "绘制背景为黑色");
   await step(p, 840, "draw");
-  await p.click("#blink");
-  await step(p, 500, "observe");
-  assert.deepEqual(await center(p, 17), initial, "主动重看时视角改变");
-  await draw(p, [
-    [300, 300],
-    [255, 280],
-  ]);
-  await step(p, 100, "observe");
-  const dragged = await center(p, 17);
-  assert.notDeepEqual(dragged, initial);
-  await step(p, 3650, "observe");
-  assert.deepEqual(await center(p, 17), dragged, "松手后自动回正");
-  await p.click("#blink");
-  await step(p, 730, "draw");
-  const points = await targets(p);
-  await reachable(p, points);
-  console.log({ before, points });
-  for (let i = 0; i < 4; i++) {
-    assert(Math.abs(points[i][0] - before[i][0] + 45) < 2);
-    assert(Math.abs(points[i][1] - before[i][1] + 20) < 2);
-  }
-  console.log(
-    "闭眼黑底占比",
-    untouched,
-    "拖动后四灯保持位置，种子信号亮暗",
-    high,
-    low,
-  );
-  await draw(p, [points[0], points[3]]);
+  checkLamps(await readLamps(p, false), points);
+  await snap("07   金色光点留在原位");
+  await p.mouse.up();
+  await phaseIs(p, "observe");
+  await p.mouse.click(...points[1]);
+  await phaseIs(p, "observe");
+  console.log("绘制时视角锁定，种子信号亮暗", high, low);
+  await draw(p, [points[0], points[3]], false, 0, true);
   await step(p, 200, "draw");
+  await snap("08   直线跳过两处转角");
+  await p.mouse.up();
+  await phaseIs(p, "observe");
   await draw(p, points.concat([points[0]]));
-  await step(p, 1400, "draw");
-  await snap("09   重试 · 转角微光");
-  await draw(p, points.slice().reverse(), false, 10, true);
+  await phaseIs(p, "observe");
+  await step(p, 1400, "observe");
+  await snap("09   松手后继续观察");
+  const reverse = points.slice().reverse();
+  await draw(p, reverse, false, 10, true);
   await step(p, 16, "draw");
   await snap("10   从末端反向绘制");
   await p.mouse.up();
   await step(p, 775, "snap");
-  await snap("11   吸附 · 闭眼完成修复");
-  await step(p, 520, "reveal");
-  await step(p, 80, "reveal");
-  const first = await center(p, 6);
-  await snap("12   睁眼 · 第一缕光");
-  await step(p, 352, "reveal");
-  const partial = await center(p, 90);
-  await snap("13   叶片后已经是黑白线条");
-  await step(p, 750, "edges");
-  assert.deepEqual(await center(p, 6), first, "第一次透光看到了旧灰度图");
-  const full = await center(p, 90);
-  const maxDelta = full.reduce(
-    (max, v, i) => Math.max(max, Math.abs(v - partial[i])),
-    0,
-  );
-  console.log("半开与全开时 180 × 180 区域的最大通道误差", maxDelta);
-  assert(maxDelta <= 1, "裁剪内图像与全开图像差异超过 1 级");
+  await snap("11   吸附完成 · 保留柔焦背景");
+  await step(p, 561, "snap");
+  await ripple(p, reverse, snap);
   assert.notDeepEqual(initial, await center(p, 17));
   await step(p, 1350, "edges");
   await snap("14   同一位置 · 恢复边缘感知");
-  const deskX = points[0][0] + 104 * 0.84,
-    deskY = points[0][1] + 376 * 0.84;
-  const dim = await lightAt(p, deskX, deskY);
-  await step(p, 1170, "edges");
-  const lit = await lightAt(p, deskX, deskY);
-  assert(lit > dim + 20, `工作台信号亮暗 ${lit} / ${dim}`);
-  await snap("15   工作台的回音");
-  console.log("开眼时已是边缘图，工作台信号亮暗", lit, dim);
-  const desk = [deskX, deskY];
-  await draw(p, [desk, [deskX - 40, deskY], desk]);
-  await p.mouse.click(...desk);
-  await p.keyboard.press("Enter");
-  await step(p, 70, "edges");
-  await verifyLightOnly(p);
-  assert.deepEqual(await center(p, 90), full);
-  await p.mouse.down();
-  await p.mouse.move(deskX - 30, deskY);
+  // Chapter 1 no longer carries a Morse lamp or letter on the workbench.
+  const desk = project(p, [454, 540]);
   await p.mouse.move(...desk);
-  await step(p, 1300, "edges");
-  await p.mouse.up();
-  await verifyLightOnly(p);
   await p.mouse.down();
-  await step(p, 1050, "edges");
-  await verifyLightOnly(p);
-  await step(p, 180, "edges");
+  await step(p, 1400, "edges");
   await p.mouse.up();
-  await verifyLetter(p);
-  await p.screenshot({ path: "letter.png" });
-  await snap("16   长按工作台灯 · 读信");
+  assert(await p.isHidden("#lightLetter"), "第一章不再提供读信入口");
+  assert.equal(await p.getAttribute("#boundary", "data-phase"), "edges");
   await p.keyboard.press("Escape");
-  await step(p, 100, "edges");
-  await verifyLightOnly(p);
-  assert.deepEqual(await center(p, 90), full);
-  await p.click("#retryBoundary");
   await step(p, 500, "observe");
-  await p.keyboard.press("Space");
-  await step(p, 800, "draw");
   await p.mouse.move(...points[0]);
   await p.mouse.down();
+  await step(p, 800, "draw");
   await p.keyboard.press("Escape");
   await p.mouse.up();
   await step(p, 400, "observe");
@@ -469,43 +513,51 @@ async function player(b) {
     ]),
   );
   await p.clock.fastForward(8050);
-  await p.click("#toBoundary");
-  await step(p, 100, "observe");
+  await p.clock.runFor(48);
+  await step(p, 0, "observe");
   assert(await p.isHidden("#awakening"));
-  await p.keyboard.press("Space");
-  await step(p, 750, "draw");
-  const pts = await targets(p);
-  // Inspect a region clear of the stroke, lamps, brush and controls.
+  const pts = projectedLamps(p);
+  // Subtract the soft room in a region clear of ink, lamps and controls.
+  const seedRegion = await p.locator("#boundaryView").evaluateHandle((c) => {
+    const read = () => c.getContext("2d").getImageData(700, 370, 420, 230).data;
+    return { read, base: read() };
+  });
   const seedPixels = () =>
-    p.locator("#boundaryView").evaluate((c) => {
-      const d = c.getContext("2d").getImageData(700, 280, 420, 320).data;
+    seedRegion.evaluate(({ read, base }) => {
+      const d = read();
       let x = 0,
         n = 0;
       for (let i = 0; i < d.length; i += 4)
-        if (d[i + 2] > 5) {
+        if (d[i + 2] > base[i + 2] + 5) {
           x += 700 + ((i / 4) % 420);
           n++;
         }
       return { x: n ? x / n : 0, n };
     });
-  await step(p, 1660, "draw");
+  await step(p, 1400, "observe");
   assert.equal((await seedPixels()).n, 0);
   await p.mouse.move(...pts[0]);
   await p.mouse.down();
+  await p.mouse.move(...pts[1], { steps: 10 });
   await step(p, 280, "draw");
   assert.equal((await seedPixels()).n, 0);
   await step(p, 5100, "draw");
   assert.equal((await seedPixels()).n, 0);
   await p.mouse.up();
-  await step(p, 2320, "draw");
+  await phaseIs(p, "observe");
+  await step(p, 1580, "observe");
+  assert.equal((await seedPixels()).n, 0);
+  await step(p, 708, "observe");
   const entry = await seedPixels();
-  await step(p, 480, "draw");
+  await step(p, 480, "observe");
   const mid = await seedPixels();
   assert(
     entry.x > 1030 && mid.x < entry.x - 20 && mid.x > 930,
     JSON.stringify({ entry, mid }),
   );
-  await p.mouse.click(...pts[0]);
+  await p.mouse.move(...pts[0]);
+  await p.mouse.down();
+  await p.mouse.move(...pts[1], { steps: 10 });
   await step(p, 144, "draw");
   const scatter = await seedPixels();
   assert(
@@ -514,29 +566,30 @@ async function player(b) {
   );
   await step(p, 1000, "draw");
   assert.equal((await seedPixels()).n, 0);
-  await step(p, 3600, "draw");
+  await p.mouse.up();
+  await step(p, 4600, "observe");
   const settled = await seedPixels();
   assert(settled.x > 895 && settled.x < 935);
+  await pan(p, pts[0], pts[1]);
+  await step(p, 1200, "observe");
+  assert(Math.abs((await seedPixels()).x - settled.x) < 25, "右键不应吹散种子");
   await draw(p, pts);
   await step(p, 260, "snap");
   assert((await seedPixels()).n > 0);
   await step(p, 860, "snap");
   assert.equal((await seedPixels()).n, 0);
-  await finish(p);
-  await p.mouse.click(380, 432);
-  await verifyLightOnly(p);
-  await step(p, 2700, "edges");
-  await p.mouse.click(380, 432);
-  await verifyLightOnly(p);
-  await p.keyboard.down("Enter");
-  await step(p, 1250, "edges");
-  await p.keyboard.up("Enter");
-  await verifyLetter(p);
-  await p.click("#foldLetter");
-  await p.click("#backBoundary");
+  await seedRegion.dispose();
+  await finish(p, 260 + 860 + 2 * 32, pts);
+  await p.mouse.click(...project(p, [454, 540]));
+  assert(await p.isHidden("#lightLetter"));
+  for (let i = 0; i < 60 && !(await p.isHidden("#boundary")); i++) {
+    await p.clock.fastForward(300);
+    await p.clock.runFor(32);
+  }
   assert(await p.isHidden("#boundary"));
-  assert.equal(await p.getAttribute("#awakening", "data-phase"), "find");
-  console.log("发布版离线通关、纯闪光、返回序章通过。种子像素测量", {
+  assert.equal(await p.getAttribute("#journey", "data-stage"), "2");
+  assert.equal(await p.getAttribute("#journey", "data-phase"), "observe");
+  console.log("发布版离线通关、第一章无彩蛋入口、自动衔接第二章通过。种子像素测量", {
     entry,
     mid,
     scatter,
@@ -555,82 +608,152 @@ async function manual(b) {
     ]),
   );
   await p.clock.fastForward(8050);
-  await p.click("#toBoundary");
-  await step(p, 800, "observe");
-  assert.equal(await p.textContent("#name"), "边界");
-  await p.keyboard.press("ArrowRight");
   await p.keyboard.press("Escape");
-  assert(await p.isHidden("#boundary"));
-  assert.equal(await p.textContent("#name"), "边界");
+  await p.click('#tabs [data-i="1"]');
   await p.click("#playBoundary");
-  await p.click("#blink");
-  await step(p, 750, "draw");
-  const pts = await targets(p);
-  assert.equal(pts.length, 4);
+  await step(p, 800, "observe");
+  await p.keyboard.press("ArrowRight");
+  await step(p, 750, "observe");
+  assert.equal(await p.textContent("#name"), "边界");
+  await targets(p);
   await p.setViewportSize({ width: 1536, height: 480 });
   await p.clock.runFor(96);
   const wide = await targets(p);
-  await reachable(p, wide);
   await draw(p, wide);
   await finish(p);
-  await p.click("#backBoundary");
-  assert(await p.isHidden("#boundary"));
-  await p.click('#tabs [data-i="2"]');
-  assert(await p.isHidden("#playBox"));
   await p.close();
-  console.log("序章衔接、切章、重开、超宽屏正向绘制通过");
+  console.log("手册切章和超宽屏正向绘制通过");
 }
 async function mobile(b) {
-  const p = await open(b, handbookMode || "player", {
+  const p = await open(b, "player", {
     viewport: { width: 375, height: 812 },
     hasTouch: true,
     isMobile: true,
     reducedMotion: "reduce",
     deviceScaleFactor: 2,
   });
-  if (handbookMode) await p.tap("#playEye");
   await draw(
     p,
     Array.from({ length: 9 }, (_, i) => [
-      187.5 + 118 * Math.cos((Math.PI * i) / 4),
-      378 + 118 * Math.sin((Math.PI * i) / 4),
+      187.5 + 84 * Math.cos((Math.PI * i) / 4),
+      398 + 84 * Math.sin((Math.PI * i) / 4),
     ]),
     true,
   );
   await p.clock.fastForward(8050);
-  await p.tap("#toBoundary");
+  await p.clock.runFor(48);
   await step(p, 510, "observe");
-  await p.tap("#blink");
-  await step(p, 230, "draw");
-  const pts = await targets(p);
-  assert.equal(pts.length, 4, JSON.stringify(pts));
-  await step(p, 5000, "draw");
+  const pinch = await p.context().newCDPSession(p);
+  const touch = (type, points) => pinch.send("Input.dispatchTouchEvent", {
+    type,
+    touchPoints: points.map(([x, y], id) => ({ id, x, y })),
+  });
+  await touch("touchStart", [[138, 406]]);
+  await phaseIs(p, "draw");
+  await touch("touchStart", [[138, 406], [238, 406]]);
+  await phaseIs(p, "observe");
+  await touch("touchMove", [[128, 406], [248, 406]]);
+  await touch("touchMove", [[146, 415], [266, 415]]);
+  await touch("touchEnd", []);
+  await pinch.detach();
+  await step(p, 60, "observe");
+  const zoomed = projectedLamps(p, 1.2, [18, 9], [188, 406]);
+  await targets(p, zoomed);
+  // A new one-finger stroke must leave the translated view in place.
+  await draw(
+    p,
+    [
+      [180, 405],
+      [198, 414],
+    ],
+    true,
+  );
+  await step(p, 60, "observe");
+  await p.touchscreen.tap(...zoomed[3]);
+  await phaseIs(p, "observe");
+  // Let the tap and missed-stroke hints fade before sampling static glints.
+  await step(p, 5600, "observe");
+  const pts = await targets(p, zoomed);
   await draw(p, pts, true, 5);
   await finish(p);
   await step(p, 2700, "edges");
-  const scale = (812 / 900) * 1.08;
-  await p.touchscreen.tap(pts[0][0] + 104 * scale, pts[0][1] + 376 * scale);
-  await verifyLightOnly(p);
-  const cdp = await p.context().newCDPSession(p);
-  await cdp.send("Input.dispatchTouchEvent", {
-    type: "touchStart",
-    touchPoints: [{ x: pts[0][0] + 104 * scale, y: pts[0][1] + 376 * scale }],
-  });
-  await step(p, 1230, "edges");
-  await cdp.send("Input.dispatchTouchEvent", {
-    type: "touchEnd",
-    touchPoints: [],
-  });
-  await cdp.detach();
-  await verifyLetter(p);
-  await p.screenshot({ path: "letter-mobile.png", scale: "css" });
-  await p.tap("#foldLetter");
-  await verifyLightOnly(p);
-  await step(p, 60, "edges");
-  await p.tap("#backBoundary");
-  assert(await p.isHidden("#boundary"));
+  const [x, y] = project(p, [454, 540]);
+  await p.touchscreen.tap(x, y);
+  assert(await p.isHidden("#lightLetter"));
+  await step(p, 1200, "edges");
   await p.close();
-  console.log("竖屏触摸、减少动效和返回通过");
+  console.log("竖屏触摸、减少动效和自动续章通过");
+}
+async function checkRoomBounds(p) {
+  // In observe mode only the padding is black. Measure both centerlines in CSS pixels.
+  const bounds = await p.locator("#boundaryView").evaluate((c) => {
+    const ctx = c.getContext("2d");
+    function span({ data }, size) {
+      const lit = (v, i) => i % 4 === 0 && v > 0;
+      const scale = (4 * size) / data.length;
+      return [
+        (data.findIndex(lit) / 4) * scale,
+        (data.findLastIndex(lit) / 4 + 1) * scale,
+      ];
+    }
+    return [
+      ...span(ctx.getImageData(0, c.height / 2, c.width, 1), c.clientWidth),
+      ...span(ctx.getImageData(c.width / 2, 0, 1, c.height), c.clientHeight),
+    ];
+  });
+  const size = p.viewportSize();
+  const { x, y } = roomFrame(size);
+  const expected = [x, size.width - x, y, size.height - y];
+  assert(
+    bounds.every((v, i) => Math.abs(v - expected[i]) < 2),
+    `房间边界应为 ${expected}，实际为 ${bounds}`,
+  );
+}
+async function explore(b) {
+  const p = await open(b);
+  await step(p, 350, "observe");
+  const full = projectedLamps(p);
+  await pan(p, [550, 350], [500, 300]);
+  await step(p, 80, "observe");
+  await targets(p, full);
+  const pivot = [360, 250];
+  await wheel(p, -100, pivot);
+  await step(p, 60, "observe");
+  const zoomed = projectedLamps(p, 1.2, [0, 0], pivot);
+  await targets(p, zoomed);
+  await draw(p, [[640, 390], [550, 355]], false, 0, true);
+  await phaseIs(p, "draw");
+  await p.mouse.up();
+  await phaseIs(p, "observe");
+  await step(p, 5600, "observe");
+  await targets(p, zoomed);
+  await pan(p, [640, 390], [550, 355]);
+  await step(p, 60, "observe");
+  const expected = projectedLamps(p, 1.2, [-90, -35], pivot);
+  const observed = await targets(p, expected);
+  // Draw one continuous stroke through the measured points, even if the
+  // player tries to zoom or reset the view while holding the left button.
+  await p.mouse.move(...observed[0]);
+  await p.mouse.down();
+  await phaseIs(p, "draw");
+  await wheel(p, -100, pivot);
+  await step(p, 60, "draw");
+  await p.keyboard.press("0");
+  await step(p, 60, "draw");
+  for (const point of observed.slice(1)) await p.mouse.move(...point, { steps: 16 });
+  await p.mouse.up();
+  await step(p, 240, "snap");
+  await finish(p, 240 + 32);
+  // The glints are narrow slivers on the crack, no longer solid bulbs.
+  for (const [x,y] of observed) {
+    const peak = await p.locator('#boundaryView').evaluate((c,[x,y])=>{
+      const rgb=c.getContext('2d').getImageData(Math.round(x)-3,Math.round(y)-3,7,7).data;
+      return Math.max(...rgb.filter((_,i)=>i%4===0));
+    },[x,y]);
+    assert(peak>125,`裂纹应经过 (${x}, ${y})`);
+  }
+  await p.close();
+  console.log("指针缩放、放大后平移、绘制时视角锁定及按观测灯位通关通过");
 }
 async function limits(b) {
   const p = await open(b);
@@ -643,23 +766,34 @@ async function limits(b) {
     await p.setViewportSize({ width, height });
     await step(p, 100, "observe");
     for (const [sx, sy] of [
+      [0, 0],
       [1, 1],
       [-1, -1],
       [1, -1],
       [-1, 1],
     ]) {
-      await p.mouse.move(width / 2, height / 2);
-      await p.mouse.down();
-      await p.mouse.move(width * (0.5 + sx * 1.15), height * (0.5 + sy * 1.15));
-      await p.mouse.up();
-      await p.keyboard.press("Space");
-      await step(p, 750, "draw");
-      const corners = await targets(p);
-      await reachable(p, corners);
-      await p.keyboard.press("Space");
-      await step(p, 550, "observe");
+      // A half step keeps all four lights visible even at the extreme corners.
+      const zoom = sx ? Math.sqrt(1.2) : 1;
+      const { s } = roomFrame(p.viewportSize());
+      const expected = projectedLamps(p, zoom, [
+        sx * 720 * s * (zoom - 1),
+        sy * 450 * s * (zoom - 1),
+      ]);
+      if (sx) {
+        await wheel(p, -50, [width / 2, height / 2]);
+        await pan(p, [width / 2, height / 2], [
+          width * (0.5 + sx * 1.15),
+          height * (0.5 + sy * 1.15),
+        ]);
+        await step(p, 50, "observe");
+      }
+      await checkRoomBounds(p);
+      await targets(p, expected);
+      await p.keyboard.press("0");
+      await step(p, 60, "observe");
+      await checkRoomBounds(p);
     }
-    console.log("四角拖动后四个落笔点均可操作", width, height);
+    console.log("全景拖动不缩放；放大后四向平移止于边界并可回到全景", width, height);
   }
   await p.close();
 }
@@ -671,6 +805,7 @@ async function limits(b) {
     await desktop(b);
     if (handbookMode) await manual(b);
     await mobile(b);
+    await explore(b);
     await limits(b);
     await player(b);
     assert.deepEqual(errors, []);

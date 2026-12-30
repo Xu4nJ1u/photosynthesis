@@ -1,5 +1,10 @@
-// The room stays in screen coordinates. Only the eight occluding edges move.
-const fadeStart = 0.85,
+// The camera pose is shared with the prologue. Only the eight shutter edges move.
+function roomPicture() {
+  const { x, y, s } = pad.roomPose;
+  if (roomLayer) g.drawImage(roomLayer, x, y, 1440 * s, 900 * s);
+}
+const sunrise = 5.05,
+  fadeStart = 0.85,
   closedAt = 1.32;
 function opening(dt) {
   const go = (a, b) => ease((dt - a) / (b - a));
@@ -16,7 +21,7 @@ function opening(dt) {
   );
 }
 
-/*BLADES*/function reveal(dt) {
+/*BLADES*/ function reveal(dt) {
   g.save();
   // Fade the completed drawing as a single layer before admitting any light.
   g.globalAlpha = ease((dt - fadeStart) / (closedAt - fadeStart));
@@ -34,7 +39,7 @@ function opening(dt) {
     g.globalAlpha = 1;
     g.clip(gap);
     g.translate(-cx, -cy);
-    if (blurred) g.drawImage(blurred, 0, 0, w, h);
+    roomPicture();
     // A soft shadow falls just inside each edge, never across the room.
     g.translate(cx, cy);
     g.lineJoin = "round";
@@ -43,15 +48,8 @@ function opening(dt) {
       g.lineWidth = R * width;
       g.stroke(gap);
     }
-  } else if (blurred) g.drawImage(blurred, 0, 0, w, h);
+  } else roomPicture();
   g.restore();
 
-  if (dt < 5.05) return;
-  const age = dt - 5.05;
-  lights.forEach(([x, y], i) => {
-    const t = age - (reduced() ? 0 : i * 0.56);
-    const strength = ease(t / 0.46) * (0.54 - 0.22 * ease((t - 0.5) / 0.6));
-    light("gray", x, y, R * 0.31, strength * 0.46);
-    light("gray", x, y, R * 0.16, strength);
-  });
+  if (dt >= sunrise) sunOnGlass(pad.roomPose, dt - sunrise);
 }

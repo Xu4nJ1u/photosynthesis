@@ -12,7 +12,7 @@ function roomLayers(image) {
   const s = soft.getContext("2d"),
     e = edges.getContext("2d"),
     b = halo.getContext("2d");
-  // Mute the old wrist lamp so it doesn't compete with the four diagnostic lights.
+  // Keep the old wrist highlight subordinate to light on the glass.
   s.drawImage(image, 0, 0);
   const dim = s.createRadialGradient(606, 388, 2, 606, 388, 54);
   dim.addColorStop(0, "#313131ed");
@@ -64,39 +64,13 @@ function roomLayers(image) {
   e.drawImage(halo, 0, 0);
   e.globalAlpha = 1;
   e.globalCompositeOperation = "source-over";
-  // The maintenance cable and its extra contacts exist only in this storyboard.
-  e.lineJoin = "round";
-  e.lineCap = "round";
-  e.beginPath();
-  for (const p of lamps) e.lineTo(...p);
-  for (const [width, color] of [
-    [13, "#08090bc0"],
-    [7, "#cecece"],
-    [4, "#1d1e20"],
-  ]) {
-    e.lineWidth = width;
-    e.strokeStyle = color;
-    e.stroke();
-  }
-  for (const [x, y] of lamps) {
-    e.beginPath();
-    e.arc(x, y, 10, 0, T);
-    e.fillStyle = "#101213";
-    e.fill();
-    e.lineWidth = 2;
-    e.strokeStyle = "#e6e6e6";
-    e.stroke();
-    e.beginPath();
-    e.arc(x, y, 4, 0, T);
-    e.fillStyle = "#fff";
-    e.fill();
-  }
-  // Build a padded grayscale layer to avoid dark edges during the pan.
-  b.clearRect(0, 0, 1440, 900);
-  b.filter = "grayscale(1) brightness(.71) blur(23px)";
-  b.drawImage(soft, 0, 0);
-  s.fillStyle = "#090909";
+  // Before the repair only broad, dim variations reach the sensor. Defocus
+  // before painting any fissure so the underlying solution cannot leak through.
+  s.fillStyle = "#000";
   s.fillRect(0, 0, 1440, 900);
-  s.drawImage(halo, 0, 0);
+  s.filter = "grayscale(1) blur(41px) brightness(0.57)";
+  s.drawImage(edges, 0, 0);
+  s.filter = "none";
+  glassFissure(e, true);
   return { soft, edges };
 }

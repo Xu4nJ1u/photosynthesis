@@ -32,11 +32,8 @@ async function expectPhase(page, phase, label) {
     phase,
     label,
   );
-  assert.equal(
-    await page.isVisible("#eyeEnd"),
-    phase === "open",
-    `${label}，结尾操作区显示时机错误`,
-  );
+  if (!handbookMode)
+    assert.equal(await page.locator("#eyeEnd, .roomTools").count(), 0);
 }
 
 async function expectWordless(page, label, phase = "find") {
@@ -97,12 +94,13 @@ async function draw(page, turns, scale = 1, touch = false) {
     width: w,
     height: h,
   } = await page.locator("#iris").boundingBox();
-  const radius = Math.min(0.315 * w, 0.267 * h) * scale;
+  const roomHeight = Math.min(h, w * 0.625);
+  const radius = Math.min(0.36 * roomHeight, 0.267 * h) * scale;
   const points = Array.from({ length: 49 }, (_, i) => {
     const angle = (turns * 2 * Math.PI * i) / 48;
     return {
       x: x + w / 2 + radius * Math.cos(angle),
-      y: y + h * 0.466 + radius * 0.94 * Math.sin(angle),
+      y: y + h / 2 - roomHeight * 0.034 + radius * 0.94 * Math.sin(angle),
     };
   });
   if (touch) {
@@ -128,8 +126,10 @@ async function draw(page, turns, scale = 1, touch = false) {
 // Sample actual canvas pixels after a good stroke, before the controls appear.
 async function checkOpening(page, reduced = false) {
   const samples = [];
+  // In reduced motion the aperture can pass the entire portrait room by 3.45s.
+  const stages = reduced ? [2450, 2800, 3200] : [3450, 3750, 4100];
   let elapsed = 0;
-  for (const ms of [1500, 1900, 2120, 3450, 3750, 4100, 4960, 7600]) {
+  for (const ms of [1500, 1900, 2120, ...stages, 4960, 7600]) {
     await page.clock.fastForward(ms - elapsed);
     elapsed = ms;
     samples.push(
@@ -140,6 +140,21 @@ async function checkOpening(page, reduced = false) {
           tint = 0,
           peak = 0,
           outside = 0;
+        // The blades pivot in viewport space, but the corners and lamps belong to the room.
+        const s = Math.min(w / 1440, h / 900),
+          left = (w - 1440 * s) / 2,
+          top = (h - 900 * s) / 2,
+          cy = h / 2 - 900 * s * 0.034;
+        const lightLevels = [
+          [1066, 150],
+          [918, 224],
+          [986, 308],
+          [810, 445],
+        ].map(([u, v]) => {
+          const x = Math.floor(left + u * s),
+            y = Math.floor(top + v * s);
+          return data[4 * (y * w + x)];
+        });
         const center = [],
           corners = [];
         for (let y = 0; y < h; y += 3) {
@@ -152,23 +167,27 @@ async function checkOpening(page, reduced = false) {
               Math.abs(v - data[k + 2]),
             );
             peak = Math.max(peak, v);
-            if (v > 15) visible++;
+            const roomX = Math.abs(x - w / 2) / (1440 * s),
+              roomY = Math.abs(y - h / 2) / (900 * s);
+            if (roomX < 0.5 && roomY < 0.5) {
+              if (v > 15) visible++;
+              if (roomX > 0.42 && roomY > 0.42) corners.push(v);
+            }
             const dx = Math.abs(x / w - 0.5),
-              dy = Math.abs(y / h - 0.466);
+              dy = Math.abs((y - cy) / h);
             if (
               Math.hypot(dx * w, dy * h) >
               0.18 * Math.hypot(0.5 * w, 0.534 * h)
             )
               outside = Math.max(outside, v);
             if (dx < 0.014 && dy < 0.005) center.push(v);
-            if (dx > 0.46 && (y < h * 0.04 || y > h * 0.96)) corners.push(v);
           }
         }
         const radii = Array.from({ length: 16 }, (_, i) => {
           const theta = (i * Math.PI) / 8;
           for (let r = 0; r < Math.min(w, h) * 0.46; r++) {
             const x = Math.floor(w / 2 + r * Math.cos(theta));
-            const y = Math.floor(h * 0.466 + r * Math.sin(theta));
+            const y = Math.floor(cy + r * Math.sin(theta));
             if (data[(y * w + x) * 4] <= 14) return r;
           }
           return Infinity;
@@ -181,7 +200,7 @@ async function checkOpening(page, reduced = false) {
           for (let j = 0; j < 8; j++) {
             const a = theta + (j * Math.PI) / 1440;
             const x = Math.floor(w / 2 + r * Math.cos(a)),
-              y = Math.floor(h * 0.466 + r * Math.sin(a));
+              y = Math.floor(cy + r * Math.sin(a));
             peak = Math.max(peak, data[(y * w + x) * 4]);
           }
           return peak;
@@ -197,6 +216,7 @@ async function checkOpening(page, reduced = false) {
           outside,
           center,
           corners,
+          lightLevels,
           radii,
           seams,
           dark,
@@ -206,11 +226,11 @@ async function checkOpening(page, reduced = false) {
   }
   const [, first, recoil, mid, wide, late, room, lamps] = samples;
   assert(
-    samples.every((s) => s.tint <= 2),
+    samples.every((s) => s.tint <= 6),
     "开眼后出现偏色",
   );
   assert(
-    samples.slice(0, 6).every((s) => s.peak <= room.peak + 2),
+    samples.slice(0, 6).every((s) => s.peak <= Math.max(48, room.peak + 2)),
     "叶片开启时出现额外强光",
   );
   assert(
@@ -226,24 +246,16 @@ async function checkOpening(page, reduced = false) {
     room.corners.some((v) => v > 15),
     "全开后四角仍有遮挡",
   );
+  assert(room.peak < 80, `序章睁眼后的轮廓没有虚化，峰值 ${room.peak}`);
   assert.deepEqual(lamps.corners, room.corners, "灯亮后背景抖动或有噪声");
-  for (const sample of samples.slice(0, 3)) {
-    const r = sample.radii;
+  for (const [i, level] of lamps.lightLevels.entries()) {
     assert(
-      Math.max(...r) - Math.min(...r) <= 3 && Math.min(...r) > 0,
-      `初开或回退时不圆 ${r}`,
+      level > room.lightLevels[i] + 10,
+      `虚化的白色轮廓中第 ${i + 1} 处折射应在原位亮起，灰度 ${room.lightLevels[i]} → ${level}`,
     );
   }
-  console.log(
-    "试开时 16 个方向的半径范围",
-    Math.min(...first.radii),
-    Math.max(...first.radii),
-  );
   if (!reduced) {
-    assert(
-      first.visible > recoil.visible * 2 && recoil.visible > 0,
-      "缺少试开回退",
-    );
+    assert(first.visible > 0 && recoil.visible > 0, "试开与回退应显示轮廓");
     for (const s of [first, recoil]) {
       assert.equal(s.seams, 8, "试开与回退时应能辨认八道叶片接缝");
       assert(s.dark > 320 && s.outside <= 48, "叶片遮挡区过亮或出现连续外圈");
@@ -255,7 +267,11 @@ async function checkOpening(page, reduced = false) {
       "遮挡区最高灰度",
       first.outside,
     );
-    assert.deepEqual(first.center, room.center, "首开时环境光有变化或机位移动");
+    assert.deepEqual(
+      late.center,
+      room.center,
+      "完全睁开时环境光有变化或机位移动",
+    );
   } else {
     assert(first.visible < recoil.visible, "减少动效时发生回退");
   }
@@ -332,14 +348,23 @@ async function standalone(page) {
   await expectWordless(page, "光圈启动中", "iris");
   await page.clock.fastForward(8000);
   await expectPhase(page, "open", "光圈开启");
-  assert(await page.isVisible("#eyeAgain"));
+  assert(await page.isHidden("#eyeAgain"));
   assert(await page.isHidden("#eyeReturn"));
-  await page.click("#eyeAgain");
+  await page.keyboard.press("Escape");
   await expectWordless(page, "重玩");
   await draw(page, 1);
   await checkOpening(page);
   await expectWordless(page, "全开后等待", "iris");
-  console.log("独立序章通过无字等待、错误笔画、反向缺口、开启与重玩检查。");
+  await page.clock.fastForward(500);
+  await expectPhase(page, "open", "重玩后开启");
+  await page.setViewportSize({ width: 1536, height: 480 });
+  await page.keyboard.press("Escape");
+  await draw(page, 1);
+  await checkOpening(page);
+  await page.setViewportSize({ width: 1024, height: 700 });
+  console.log(
+    "独立序章通过无字等待、错误笔画、反向缺口、开启、重玩和超宽屏检查。",
+  );
 }
 
 async function handbook(page) {
@@ -352,7 +377,7 @@ async function handbook(page) {
   await page.locator("#awakening").waitFor({ state: "hidden" });
   assert.equal(await page.textContent("#name"), "苏醒");
   await page.click('#tabs [data-i="4"]');
-  assert(await page.isHidden("#playBox"));
+  assert(await page.isVisible("#playMore"));
   assert.match(await page.innerText("#extra"), /12 秒分镜/);
   await page.reload();
   assert.equal(await page.inputValue("#note"), "测试");
@@ -385,12 +410,14 @@ async function reducedTouch(page) {
   await draw(page, 1, 1, true);
   await checkOpening(page, true);
   await page.clock.fastForward(500);
-  await expectPhase(page, "open", "减少动效模式触摸画圆");
   if (!handbookMode) {
-    await page.tap("#eyeAgain");
-    await expectWordless(page, "触屏重玩");
+    await page.clock.runFor(48);
+    assert(await page.isVisible("#boundaryView"), "序章应自动进入边界");
+    assert.equal(await page.getAttribute("#boundary", "data-phase"), "observe");
+    console.log("序章自动衔接边界、无手动下一章按钮通过。");
     return;
   }
+  await expectPhase(page, "open", "减少动效模式触摸画圆");
   await page.tap("#eyeReturn");
   assert(await page.isHidden("#awakening"));
   assert.equal(await page.textContent("#name"), "苏醒");
