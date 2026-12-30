@@ -327,23 +327,8 @@ async function opening(p) {
   assert(await p.isHidden("#boundary"));
   await step(p, 0, "observe", 2);
 }
-async function play(p, n, touch = false) {
+async function memoryTrial(p, n, touch) {
   const press = (sel) => (touch ? p.tap(sel) : p.click(sel));
-  await step(p, 80, "observe", n);
-  const before = await pixels(p);
-  assert(before.black < 0.97);
-  assert.equal(await p.getAttribute("#journey", "data-found"), "false");
-  await frame(p, (touch ? "narrow-" : "wide-") + n);
-  if (n === 4) assert(before.color < 0.001);
-  assert.equal(await p.locator("#jEye").count(), 0);
-  assert.equal(await p.locator("#jNext").count(), 0);
-  // Clicking elsewhere leaves the eyes open and grants no fragment.
-  const wrong = project(p, 888, 227);
-  if (touch) await p.touchscreen.tap(...wrong);
-  else await p.mouse.click(...wrong);
-  await step(p, 900, "observe", n);
-  assert.equal(await p.getAttribute("#journey", "data-found"), "false");
-  assert.equal(await p.getAttribute("#journey", "data-stored"), "0");
   if (n === 6 && !touch) await frame(p, "snow");
   if (n === 6) {
     for (const [m, bits] of [
@@ -398,9 +383,43 @@ async function play(p, n, touch = false) {
   await step(p, 800, "draw", n);
   if (n === 6)
     assert.equal(await p.getAttribute("#journey", "data-stored"), "7");
+}
+async function play(p, n, touch = false) {
+  await step(p, 80, "observe", n);
+  const before = await pixels(p);
+  assert(before.black < 0.97);
+  assert.equal(await p.getAttribute("#journey", "data-found"), "false");
+  await frame(p, (touch ? "narrow-" : "wide-") + n);
+  if (n === 4) assert(before.color < 0.001);
+  assert.equal(await p.locator("#jEye").count(), 0);
+  assert.equal(await p.locator("#jNext").count(), 0);
+  // Clicking elsewhere leaves the eyes open and grants no fragment.
+  const wrong = project(p, 888, 227);
+  if (touch) await p.touchscreen.tap(...wrong);
+  else await p.mouse.click(...wrong);
+  await step(p, 900, "observe", n);
+  assert.equal(await p.getAttribute("#journey", "data-found"), "false");
+  assert.equal(await p.getAttribute("#journey", "data-stored"), "0");
+  if (n === 2) {
+    // Even a tap on the pool isn't a discovery. A circle over the same
+    // footprint must also return straight to observation, without a hint.
+    const pool = project(p, ...locations[2]);
+    if (touch) await p.touchscreen.tap(...pool);
+    else await p.mouse.click(...pool);
+    await step(p, 80, "observe", 2);
+    await stroke(p, ink(p, 2, 0), touch);
+    await step(p, 800, "observe", 2);
+    assert.equal(await p.getAttribute("#journey", "data-found"), "false");
+    await step(p, 5000, "observe", 2);
+    assert.equal(await p.textContent("#jWhisper"), "");
+  } else await memoryTrial(p, n, touch);
   await stroke(p, ink(p, n), touch);
   await step(p, 450, "snap", n);
   await step(p, 1000, "reveal", n);
+  if (n === 2) {
+    await step(p, touch ? 1300 : 3350, "reveal", 2);
+    await step(p, 250, "done", 2);
+  }
   if (n === 4 && !touch) {
     await step(p, 2450, "reveal", n);
     const mid = await pixels(p);
@@ -428,7 +447,8 @@ async function play(p, n, touch = false) {
       assert.equal(await p.textContent("#jWhisper"), "行动系统 · 离线");
     if (!touch) await frame(p, "done-" + n);
     // No manual chapter selection: the repair leads directly to the next stage.
-    await until(p, "observe", n + 1, 5000);
+    if (n === 2) await step(p, 2450, "done", 2);
+    await until(p, "observe", n + 1, n === 2 ? 1000 : 5000);
     assert.equal(await p.locator("#jNext").count(), 0);
     return;
   }
@@ -517,34 +537,17 @@ async function play(p, n, touch = false) {
   if (touch) await step(p, 50, "observe", 7);
   else assert(await p.isVisible("#awakening"));
 }
-// Measure the four corners as pixels, without using the game's projection.
-async function checkDiamond(p, expected) {
-  const points = await p.locator("#field").evaluate((c, corners) => {
-    const scale = c.width / c.clientWidth,
-      ctx = c.getContext("2d");
-    return corners.map(([x, y]) => {
-      const x0 = Math.round(x * scale) - 10,
-        y0 = Math.round(y * scale) - 10;
-      const d = ctx.getImageData(x0, y0, 21, 21).data;
-      let sx = 0,
-        sy = 0,
-        sum = 0;
-      for (let i = 0; i < 441; i++) {
-        const w = Math.max(0, d[i * 4] - 70);
-        sx += (x0 + (i % 21) + 0.5) * w;
-        sy += (y0 + Math.floor(i / 21) + 0.5) * w;
-        sum += w;
-      }
-      return [sx / sum / scale, sy / sum / scale];
-    });
-  }, expected);
-  for (const [i, [x, y]] of points.entries()) {
-    const [u, v] = expected[i];
-    assert(
-      Math.hypot(x - u, y - v) < 1.5,
-      `corner ${i}: ${x},${y} vs ${u},${v}`,
-    );
-  }
+// Sample stationary room edges above the moving water and the brush.
+async function roomEdges(p) {
+  return p.locator("#field").evaluate((c) => {
+    const w = c.width,
+      h = Math.floor(c.height / 3),
+      d = c.getContext("2d").getImageData(0, 0, w, h).data,
+      samples = [];
+    for (let y = 0; y < h; y += 8)
+      for (let x = 0; x < w; x += 8) samples.push(d[4 * (y * w + x)]);
+    return samples;
+  });
 }
 async function pan(p, [a, b]) {
   await p.mouse.move(...a);
@@ -592,10 +595,8 @@ async function exploreRoom(b) {
   await pan(p, [clueScreen, [clueScreen[0] - 12, clueScreen[1] - 8]]);
   await step(p, 120, "observe", 2);
   assert.equal(await p.getAttribute("#journey", "data-found"), "false");
-  await p.mouse.click(...clueScreen);
-  await p.clock.runFor(32);
-  assert.equal(await p.getAttribute("#journey", "data-found"), "true");
-  await until(p, "draw", 2, 2500);
+  const edges = await roomEdges(p);
+  assert(edges.some((value) => value > 40), "room edges visible");
   const radius = 74;
   const corners = [
     [-1, 0],
@@ -603,22 +604,29 @@ async function exploreRoom(b) {
     [1, 0],
     [0, 0.73],
   ].map(([a, b]) => onScreen([636 + a * radius, 756 + b * radius]));
-  await frame(p, "explore-closed");
-  await checkDiamond(p, corners);
+  await p.mouse.move(...corners[0]);
+  await p.mouse.down();
+  await step(p, 32, "draw", 2);
+  await p.mouse.move(...corners[1]);
+  await step(p, 120, "draw", 2);
+  assert.deepEqual(await roomEdges(p), edges, "drawing keeps the room visible");
+  await frame(p, "explore-draw");
   await p.dispatchEvent("#field", "wheel", {
     deltaY: -300,
     clientX: 400,
     clientY: 300,
   });
   await p.keyboard.press("0");
-  await p.clock.runFor(80);
-  await checkDiamond(p, corners);
-  await stroke(p, [...corners, corners[0]]);
-  await until(p, "snap", 2, 1000);
+  await step(p, 80, "draw", 2);
+  assert.deepEqual(await roomEdges(p), edges, "wheel and reset locked during ink");
+  for (const pt of [corners[2], corners[3], corners[0]]) await p.mouse.move(...pt);
+  await step(p, 0, "draw", 2);
+  await p.mouse.up();
+  await step(p, 0, "snap", 2);
+  await step(p, 1360, "snap", 2);
+  await step(p, 100, "reveal", 2);
   await p.close();
-  console.log(
-    "Magnified pool: drag threshold, four aligned afterimages, locked drawing passed",
-  );
+  console.log("Magnified pool: direct diamond stroke and locked camera passed");
 }
 async function verify(b) {
   await exploreRoom(b);

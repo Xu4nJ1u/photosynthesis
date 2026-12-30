@@ -54,6 +54,7 @@ function createVision(image) {
     original.drawImage(image, 0, 0, W, H);
     // Restoring vision does not mend the pane.
     glassFissure(original, false);
+    drawShard(original, false);
     const frame = original.getImageData(0, 0, W, H);
     const rgb = frame.data;
     mend(rgb);

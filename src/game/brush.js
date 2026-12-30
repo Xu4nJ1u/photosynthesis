@@ -66,13 +66,13 @@ function emit(px, py, t) {
   }
   source = [px, py, t];
 }
-function brush(t, cursor) {
+function brush(t, cursor, drawing = id !== null) {
   if (!cursor) return;
   const x = cursor[0] * R,
     y = cursor[1] * R;
   g.save();
   g.globalCompositeOperation = "lighter";
-  if (id === null) {
+  if (!drawing) {
     if (reduced()) clearTrail();
     let expired = 0;
     for (const [px, py, born, angle] of pathDust) {

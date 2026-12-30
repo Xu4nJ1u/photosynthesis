@@ -570,6 +570,222 @@ function sunOnGlass(view, t, focused = false, visibility = null) {
   g.restore();
 }
 
+// The waterline is the local x axis. Mirror the actual chipped edge, not a
+// second ideal triangle. Only the lower half is later disturbed by a drop.
+const shardPose = [636, 756, 74];
+function drawShard(ctx, edges) {
+  const [x, y, r] = shardPose;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(r / 74, r / 74);
+  ctx.lineJoin = "bevel";
+  const lip = [
+    [-74, 0],
+    [-64, -6.3],
+    [-43, -22],
+    [-40, -22.7],
+    [-39, -25],
+    [-25, -34.8],
+    [-23.6, -34.5],
+    [-21, -38],
+    [-4.5, -50.3],
+    [-4.5, -51.7],
+    [0, -54],
+    [13, -44.7],
+    [16.1, -41.5],
+    [21, -39.1],
+    [47, -20],
+    [50.2, -16],
+    [54, -15.7],
+    [74, 0],
+  ];
+  function cut(points, color, width) {
+    ctx.beginPath();
+    for (const p of points) ctx.lineTo(...p);
+    if (width) {
+      ctx.lineWidth = width;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+  }
+  function pane() {
+    // Reflect a sliver of bright sky off one bevel. The original vegetation
+    // remains visible through the darker portion of the shard.
+    const sky = ctx.createLinearGradient(-49, -37, 38, 8);
+    sky.addColorStop(0, edges ? "#0a0d10aa" : "#18202256");
+    sky.addColorStop(0.44, edges ? "#101417ac" : "#72848658");
+    sky.addColorStop(0.46, edges ? "#272a2db5" : "#d9e7e998");
+    sky.addColorStop(0.58, edges ? "#1c2024aa" : "#c9dadc68");
+    sky.addColorStop(1, edges ? "#0a0b0c99" : "#19252858");
+    cut(lip, sky);
+    cut(
+      [
+        [-40, -22],
+        [-23.6, -34.5],
+        [-30, -25.5],
+        [-54, -10.8],
+      ],
+      "#dffaff44",
+    );
+    cut(
+      [
+        [0, -54],
+        [14, -41],
+        [38, -4],
+        [22, -19],
+      ],
+      edges ? "#c1cbd41c" : "#eaf5f759",
+    );
+    cut(
+      [
+        [47, -20],
+        [50, -16],
+        [54, -15.7],
+        [40, -15.8],
+      ],
+      "#e4f9ffac",
+    );
+    cut(
+      [
+        [-4, -50],
+        [-14, -37],
+        [-17, -28],
+        [-29, -19],
+      ],
+      "#e4f4ff88",
+      0.72,
+    );
+    cut(
+      [
+        [-17, -28],
+        [-16, -23],
+        [-19, -17],
+      ],
+      "#eafaff69",
+      0.55,
+    );
+    cut(
+      [
+        [13, -44],
+        [12, -40],
+        [18, -31],
+      ],
+      "#fcffff85",
+      0.9,
+    );
+    cut(lip, "#020506d9", 3.8);
+    cut(lip, edges ? "#d8dee2" : "#c7d7d9", 1.55);
+    cut(lip.slice(6, 12), "#ffffff", 2.1);
+    cut(
+      [
+        [-63, -5],
+        [-45, -17.8],
+        [-40, -22],
+      ],
+      "#f2ffffa0",
+      1.1,
+    );
+    cut(
+      [
+        [3, -49.5],
+        [18, -37.5],
+        [46, -19],
+      ],
+      "#f7ffff9c",
+      0.8,
+    );
+    cut(
+      [
+        [55, -14.5],
+        [71, -2],
+      ],
+      "#fffffff0",
+      1.5,
+    );
+  }
+  // Thin horizontal interruptions soften the mirrored highlights. No fill
+  // anywhere outside the glass: even a still floor keeps its own tile seams.
+  ctx.save();
+  ctx.scale(1, -1);
+  ctx.globalAlpha = edges ? 0.72 : 0.53;
+  ctx.save();
+  ctx.beginPath();
+  let row = 0;
+  for (const [depth, gap] of [
+    [4, 0.65],
+    [11, 1.15],
+    [15, 0.6],
+    [26, 1.05],
+    [35, 0.7],
+    [43, 1.15],
+    [57, 0],
+  ]) {
+    ctx.rect(-76, -depth, 152, depth - row);
+    row = depth + gap;
+  }
+  ctx.clip();
+  pane();
+  ctx.restore();
+  for (const [u, depth, w] of [
+    [54, 15, 7],
+    [-38, 26, 9],
+    [-16, 43, 6],
+    [26, 35, 5],
+    [0, 53, 4],
+  ]) {
+    cut(
+      [
+        [u - w, -depth],
+        [u, -depth - 0.9],
+        [u + w, -depth],
+      ],
+      "#f6ffffb0",
+    );
+  }
+  ctx.restore();
+  pane();
+  // Only the three exposed tips catch the light, not the reflected apex.
+  if (edges) {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const glint = ctx.createRadialGradient(0, 0, 0, 0, 0, 12);
+    glint.addColorStop(0, "#f8fdffed");
+    glint.addColorStop(0.14, "#f1faffac");
+    glint.addColorStop(0.35, "#e4f4ff42");
+    glint.addColorStop(1, "#e4f4ff00");
+    for (const vertex of [lip[0], lip[10], lip.at(-1)]) {
+      ctx.save();
+      ctx.translate(...vertex);
+      ctx.scale(1, 0.8);
+      ctx.fillStyle = glint;
+      ctx.fillRect(-12, -12, 24, 24);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+  for (const [u, v, length] of [
+    [-79, 0.4, 25],
+    [-50, 1.2, 20],
+    [-45, -0.6, 12],
+    [12, 0.5, 31],
+    [50, -0.2, 29],
+    [68, 1.3, 16],
+  ]) {
+    cut(
+      [
+        [u, v],
+        [u + length * 0.3, v - 0.65],
+        [u + length, v],
+      ],
+      "#f1fcffbd",
+    );
+  }
+  ctx.restore();
+}
+
 // Calculate the edge map once from the original image, before simulated defocus.
 function roomLayers(image) {
   const make = () => {
@@ -644,6 +860,7 @@ function roomLayers(image) {
   s.drawImage(edges, 0, 0);
   s.filter = "none";
   glassFissure(e, true);
+  drawShard(e, true);
   return { soft, edges };
 }
 
@@ -715,13 +932,13 @@ function emit(px, py, t) {
   }
   source = [px, py, t];
 }
-function brush(t, cursor) {
+function brush(t, cursor, drawing = id !== null) {
   if (!cursor) return;
   const x = cursor[0] * R,
     y = cursor[1] * R;
   g.save();
   g.globalCompositeOperation = "lighter";
-  if (id === null) {
+  if (!drawing) {
     if (reduced()) clearTrail();
     let expired = 0;
     for (const [px, py, born, angle] of pathDust) {
@@ -1212,6 +1429,7 @@ if(standalone)init();
     text-align: center;
     white-space: normal;
   }
+  #journey[data-stage="2"][data-phase="observe"] #field,
   #journey[data-phase="draw"] #field {
     cursor: none;
   }
@@ -1461,13 +1679,13 @@ function emit(px, py, t) {
   }
   source = [px, py, t];
 }
-function brush(t, cursor) {
+function brush(t, cursor, drawing = id !== null) {
   if (!cursor) return;
   const x = cursor[0] * R,
     y = cursor[1] * R;
   g.save();
   g.globalCompositeOperation = "lighter";
-  if (id === null) {
+  if (!drawing) {
     if (reduced()) clearTrail();
     let expired = 0;
     for (const [px, py, born, angle] of pathDust) {
@@ -1529,7 +1747,7 @@ function line(list, warp, alpha) {
 
 // A phase front in the visible portion of the room. Sample the original
 // images, never the preceding animation frame, so the wave leaves no drift.
-function createRefraction(layers, view, release) {
+function createRefraction(g, beforeLayer, afterLayer, view, release) {
   const [left, top, width, height] = view.frame;
   const [px, py] = view.point(release);
   const density = Math.min(g.getTransform().a, 1600 / width);
@@ -1558,8 +1776,8 @@ function createRefraction(layers, view, release) {
     );
     return ctx.getImageData(0, 0, w, h).data;
   }
-  const before = sample(layers.soft),
-    after = sample(layers.edges);
+  const before = sample(beforeLayer),
+    after = sample(afterLayer);
   const frame = ctx.createImageData(w, h),
     out = frame.data;
   const clearPixels = new Uint32Array(after.buffer);
@@ -1598,7 +1816,7 @@ function createRefraction(layers, view, release) {
       (img[j] + fx * (img[j + 4] - img[j])) * fy
     );
   }
-  function draw(progress, sunTime) {
+  function draw(progress) {
     const still = reduced();
     const front = (far + 3 * pitch) * progress * (1.32 - 0.32 * progress);
     const power = still
@@ -1654,14 +1872,12 @@ function createRefraction(layers, view, release) {
     }
     ctx.putImageData(frame, 0, 0);
     g.drawImage(buffer, left, top, width, height);
-    // The sun is still moving while its blurred glints become sharp facets.
-    const shown = (p) =>
+    // Dynamic details can follow the same front without freezing their clock.
+    return (p) =>
       ease(
         ((front - distance(view.point(p), [px, py]) * scale) / pitch + 0.55) /
           1.12,
       );
-    sunOnGlass(view, sunTime, false, (p) => 1 - shown(p));
-    sunOnGlass(view, sunTime, true, shown);
   }
   return { draw };
 }
@@ -1983,6 +2199,466 @@ function sunOnGlass(view, t, focused = false, visibility = null) {
   g.restore();
 }
 
+// The waterline is the local x axis. Mirror the actual chipped edge, not a
+// second ideal triangle. Only the lower half is later disturbed by a drop.
+const shardPose = [636, 756, 74];
+function drawShard(ctx, edges) {
+  const [x, y, r] = shardPose;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(r / 74, r / 74);
+  ctx.lineJoin = "bevel";
+  const lip = [
+    [-74, 0],
+    [-64, -6.3],
+    [-43, -22],
+    [-40, -22.7],
+    [-39, -25],
+    [-25, -34.8],
+    [-23.6, -34.5],
+    [-21, -38],
+    [-4.5, -50.3],
+    [-4.5, -51.7],
+    [0, -54],
+    [13, -44.7],
+    [16.1, -41.5],
+    [21, -39.1],
+    [47, -20],
+    [50.2, -16],
+    [54, -15.7],
+    [74, 0],
+  ];
+  function cut(points, color, width) {
+    ctx.beginPath();
+    for (const p of points) ctx.lineTo(...p);
+    if (width) {
+      ctx.lineWidth = width;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+  }
+  function pane() {
+    // Reflect a sliver of bright sky off one bevel. The original vegetation
+    // remains visible through the darker portion of the shard.
+    const sky = ctx.createLinearGradient(-49, -37, 38, 8);
+    sky.addColorStop(0, edges ? "#0a0d10aa" : "#18202256");
+    sky.addColorStop(0.44, edges ? "#101417ac" : "#72848658");
+    sky.addColorStop(0.46, edges ? "#272a2db5" : "#d9e7e998");
+    sky.addColorStop(0.58, edges ? "#1c2024aa" : "#c9dadc68");
+    sky.addColorStop(1, edges ? "#0a0b0c99" : "#19252858");
+    cut(lip, sky);
+    cut(
+      [
+        [-40, -22],
+        [-23.6, -34.5],
+        [-30, -25.5],
+        [-54, -10.8],
+      ],
+      "#dffaff44",
+    );
+    cut(
+      [
+        [0, -54],
+        [14, -41],
+        [38, -4],
+        [22, -19],
+      ],
+      edges ? "#c1cbd41c" : "#eaf5f759",
+    );
+    cut(
+      [
+        [47, -20],
+        [50, -16],
+        [54, -15.7],
+        [40, -15.8],
+      ],
+      "#e4f9ffac",
+    );
+    cut(
+      [
+        [-4, -50],
+        [-14, -37],
+        [-17, -28],
+        [-29, -19],
+      ],
+      "#e4f4ff88",
+      0.72,
+    );
+    cut(
+      [
+        [-17, -28],
+        [-16, -23],
+        [-19, -17],
+      ],
+      "#eafaff69",
+      0.55,
+    );
+    cut(
+      [
+        [13, -44],
+        [12, -40],
+        [18, -31],
+      ],
+      "#fcffff85",
+      0.9,
+    );
+    cut(lip, "#020506d9", 3.8);
+    cut(lip, edges ? "#d8dee2" : "#c7d7d9", 1.55);
+    cut(lip.slice(6, 12), "#ffffff", 2.1);
+    cut(
+      [
+        [-63, -5],
+        [-45, -17.8],
+        [-40, -22],
+      ],
+      "#f2ffffa0",
+      1.1,
+    );
+    cut(
+      [
+        [3, -49.5],
+        [18, -37.5],
+        [46, -19],
+      ],
+      "#f7ffff9c",
+      0.8,
+    );
+    cut(
+      [
+        [55, -14.5],
+        [71, -2],
+      ],
+      "#fffffff0",
+      1.5,
+    );
+  }
+  // Thin horizontal interruptions soften the mirrored highlights. No fill
+  // anywhere outside the glass: even a still floor keeps its own tile seams.
+  ctx.save();
+  ctx.scale(1, -1);
+  ctx.globalAlpha = edges ? 0.72 : 0.53;
+  ctx.save();
+  ctx.beginPath();
+  let row = 0;
+  for (const [depth, gap] of [
+    [4, 0.65],
+    [11, 1.15],
+    [15, 0.6],
+    [26, 1.05],
+    [35, 0.7],
+    [43, 1.15],
+    [57, 0],
+  ]) {
+    ctx.rect(-76, -depth, 152, depth - row);
+    row = depth + gap;
+  }
+  ctx.clip();
+  pane();
+  ctx.restore();
+  for (const [u, depth, w] of [
+    [54, 15, 7],
+    [-38, 26, 9],
+    [-16, 43, 6],
+    [26, 35, 5],
+    [0, 53, 4],
+  ]) {
+    cut(
+      [
+        [u - w, -depth],
+        [u, -depth - 0.9],
+        [u + w, -depth],
+      ],
+      "#f6ffffb0",
+    );
+  }
+  ctx.restore();
+  pane();
+  // Only the three exposed tips catch the light, not the reflected apex.
+  if (edges) {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const glint = ctx.createRadialGradient(0, 0, 0, 0, 0, 12);
+    glint.addColorStop(0, "#f8fdffed");
+    glint.addColorStop(0.14, "#f1faffac");
+    glint.addColorStop(0.35, "#e4f4ff42");
+    glint.addColorStop(1, "#e4f4ff00");
+    for (const vertex of [lip[0], lip[10], lip.at(-1)]) {
+      ctx.save();
+      ctx.translate(...vertex);
+      ctx.scale(1, 0.8);
+      ctx.fillStyle = glint;
+      ctx.fillRect(-12, -12, 24, 24);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+  for (const [u, v, length] of [
+    [-79, 0.4, 25],
+    [-50, 1.2, 20],
+    [-45, -0.6, 12],
+    [12, 0.5, 31],
+    [50, -0.2, 29],
+    [68, 1.3, 16],
+  ]) {
+    cut(
+      [
+        [u, v],
+        [u + length * 0.3, v - 0.65],
+        [u + length, v],
+      ],
+      "#f1fcffbd",
+    );
+  }
+  ctx.restore();
+}
+
+// Window creeper. All paths are in room pixels; the last blade flexes about its petiole.
+const drawDew = (() => {
+  const stem = new Path2D(
+    "M685 410 C687 450 666 460 666 490 C666 510 668 521 656 531 " +
+      "C669 522 668 508 668 490 C668 461 690 448 687 410 Z",
+  );
+  const shoots = new Path2D(
+    "M686 413 C688 451 667 460 667 490 Q669 522 656 531 " +
+      "M682 442 Q679 449 671 450 M675 460 Q672 469 681 474 " +
+      "M667 490 Q664 492 656 491 M667 511 Q669 520 677 522",
+  );
+  const blade = new Path2D(
+    "M0 0 C-8 -7 -26 -4 -36 6 C-47 16 -45 27 -52 38 " +
+      "C-45 31 -37 30 -29 26 Q-17 20 -14 16 C-7 12 1 9 0 0 Z",
+  );
+  const fold = new Path2D("M0 0 C-22 5 -41 15 -52 38 Q-35 16 -15 12 Q-4 9 0 0");
+  const midrib = new Path2D("M0 0 C-22 5 -41 15 -52 38");
+  const veins = new Path2D(
+    "M-10 3 Q-17 1 -24 2 M-20 7 Q-27 6 -34 8 M-32 14 Q-38 14 -42 18 " +
+      "M-13 4 Q-15 10 -20 15 M-24 9 Q-26 16 -32 21 M-35 17 Q-36 22 -40 26",
+  );
+  const rim = new Path2D("M-2 -1 C-12 -7 -27 -3 -36 6 Q-43 12 -45 21");
+
+  return function drawDew(g, age, tone) {
+    const t = reduced() ? 3.65 : age;
+    const release = 4.12,
+      flight = Math.max(0, t - release);
+    const growth = ease(t / release),
+      pull = ease((t - 3.52) / 0.6);
+    const load = 3 * growth + 1.5 * pull;
+    const bend =
+      load *
+      cos(25 * flight) *
+      Math.exp(-9 * flight) *
+      (1 - ease(flight / 0.58));
+    const gray = (edge, value, alpha = 1) => {
+      const k = Math.round(edge + (value - edge) * tone);
+      return `rgba(${k},${k},${k},${alpha})`;
+    };
+    function line(path, color, width) {
+      g.strokeStyle = color;
+      g.lineWidth = width;
+      g.stroke(path);
+    }
+    function leaf(x, y, sx, sy, angle, flex = 0) {
+      g.save();
+      g.translate(x, y);
+      g.rotate(angle);
+      g.transform(sx, -flex / 52, 0, sy, 0, 0);
+      const shade = g.createLinearGradient(-26, -5, -17, 28);
+      shade.addColorStop(0, gray(3, 105));
+      shade.addColorStop(0.46, gray(0, 51));
+      shade.addColorStop(1, gray(0, 25));
+      g.fillStyle = shade;
+      g.fill(blade);
+      g.fillStyle = gray(8, 23, 0.58);
+      g.fill(fold);
+      line(blade, gray(143, 43), 1.25);
+      line(veins, gray(85, 151, 0.46), 0.8);
+      line(midrib, gray(166, 143, 0.82), 1.05);
+      line(rim, gray(203, 184, 0.85), 1.1);
+      g.restore();
+    }
+
+    g.save();
+    g.lineCap = g.lineJoin = "round";
+    g.fillStyle = gray(48, 48);
+    g.fill(stem);
+    line(shoots, gray(173, 151), 1.15);
+    leaf(671, 450, 0.45, 0.36, 0.37);
+    leaf(681, 474, -0.48, 0.54, 0.14);
+    leaf(656, 491, 0.67, 0.53, 0.19);
+    leaf(677, 522, -0.46, 0.62, 0.32);
+    leaf(656, 531, 1, 1, 0, bend);
+
+    // The tip stays on x=604. Freeze its loaded height at separation, not during recoil.
+    const radius = 1.15 + 4.25 * Math.sqrt(growth);
+    const stretch = pull * (1 - ease(flight / 0.09));
+    const top = 1 + 1.08 * stretch;
+    const startY = 569 + load + radius * (1 + 1.08 * pull);
+    const u = flight / (4.7 - release);
+    const y = startY + (804 - startY) * u * u;
+    g.translate(604, y);
+    g.scale(radius * (1 - 0.11 * stretch), radius);
+    const neck = 0.56 - 0.51 * stretch;
+    g.beginPath();
+    g.moveTo(0, -top);
+    g.bezierCurveTo(neck, -top, 1, -0.56, 1, 0);
+    g.bezierCurveTo(1, 1.34, -1, 1.34, -1, 0);
+    g.bezierCurveTo(-1, -0.56, -neck, -top, 0, -top);
+    const water = g.createLinearGradient(0, -top, 0, 1);
+    water.addColorStop(0, gray(68, 176));
+    water.addColorStop(0.58, gray(5, 35, 0.9));
+    water.addColorStop(1, gray(109, 214));
+    g.fillStyle = water;
+    g.fill();
+    g.lineWidth = 0.95 / radius;
+    g.strokeStyle = gray(241, 221);
+    g.stroke();
+    // The high window and its inverted reflection in the lower meniscus.
+    g.fillStyle = "#fff";
+    g.beginPath();
+    g.ellipse(0.38, -0.39, 0.18, 0.29, -0.56, 0, T);
+    g.fill();
+    g.beginPath();
+    g.arc(0, 0, 0.72, 0.51 * PI, 0.8 * PI);
+    g.lineWidth = 0.19;
+    g.strokeStyle = "#fff";
+    g.stroke();
+    g.restore();
+  };
+})();
+
+// One clock spans the end of Boundary and the beginning of Light & Shade.
+// The water has no painted area. Bend only the pixels crossed by a crest.
+const dropPeriod = 4.7;
+const fallPoint = [604, 804];
+function makeWaterField() {
+  const width = 328,
+    height = 164,
+    half = width / 2,
+    mid = height / 2;
+  const tile = document.createElement("canvas");
+  tile.width = width;
+  tile.height = height;
+  const ctx = tile.getContext("2d", { willReadFrequently: true });
+  const frame = ctx.createImageData(width, height);
+  const bands = Array.from({ length: 159 }, () => []);
+  for (let j = 0; j < height; j++) {
+    const depth = fallPoint[1] + j - mid - shardPose[1];
+    if (depth <= 0) continue; // The real shard, including its lip, cannot move.
+    for (let i = 0; i < width; i++) {
+      const d = Math.round(hypot(i - half, (j - mid) / 0.46));
+      if (d < bands.length) bands[d].push(4 * (j * width + i));
+    }
+  }
+  const layers = new WeakMap();
+  function bend(g, layer, front, strength) {
+    const left = fallPoint[0] - half,
+      top = fallPoint[1] - mid;
+    let source = layers.get(layer);
+    if (!source) {
+      // During the full-screen wave, sample the current mix of both rooms.
+      if (layer) {
+        ctx.drawImage(layer, -left, -top);
+      } else {
+        const m = g.getTransform();
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(
+          g.canvas,
+          m.e + m.a * left,
+          m.f + m.d * top,
+          width * m.a,
+          height * m.d,
+          0,
+          0,
+          width,
+          height,
+        );
+      }
+      source = ctx.getImageData(0, 0, width, height).data;
+      if (layer) layers.set(layer, source);
+    }
+    const out = frame.data,
+      stride = width * 4;
+    out.fill(0);
+    for (
+      let d = Math.max(0, Math.floor(front - 64));
+      d <= Math.min(158, Math.ceil(front + 8));
+      d++
+    ) {
+      const gap = front - d;
+      const slope =
+        sin(0.32 * gap) * ease((gap + 8) / 10) * ease((64 - gap) / 54);
+      const dy = 5.8 * slope * strength * ease((158 - d) / 25);
+      if (abs(dy) < 0.04) continue;
+      for (const i of bands[d]) {
+        const depth = Math.floor(i / stride) + top - shardPose[1];
+        const delta = dy * ease(depth / 9);
+        const j = i + Math.floor(delta) * stride,
+          f = delta - Math.floor(delta);
+        for (let c = 0; c < 3; c++)
+          out[i + c] = source[j + c] * (1 - f) + source[j + stride + c] * f;
+        out[i + 3] = 255 * ease(abs(delta) / 0.42);
+      }
+    }
+    ctx.putImageData(frame, 0, 0);
+    g.drawImage(tile, left, top);
+  }
+  return { bend };
+}
+let waterField;
+function waterDetail(g, view, time, layer, tone = 0) {
+  const age = reduced() ? 3.65 : time % dropPeriod;
+  g.save();
+  g.translate(view.x, view.y);
+  g.scale(view.s, view.s);
+  const u = clamp(age / 2.55);
+  if (u < 1) {
+    const front = 189 * (1 - (1 - u) ** 1.52);
+    const strength = ease(front / 11) * (1 - ease((u - 0.24) / 0.76));
+    waterField ??= makeWaterField();
+    waterField.bend(g, layer, front, strength);
+    g.save();
+    g.beginPath();
+    g.rect(0, shardPose[1] + 1, 1440, 900 - shardPose[1]);
+    g.clip();
+    g.translate(...fallPoint);
+    g.globalCompositeOperation = "lighter";
+    for (let j = 0; j < 2; j++) {
+      const r = front - 19 * j;
+      if (r < 1) continue;
+      const fade = ease(r / 9) * ease((161 - r) / 92) * (j ? 0.31 : 0.68);
+      for (let i = 0; i < 80; i++) {
+        const a = (T * i) / 80 + j * 0.7;
+        const shine = cos(a * 3 + 0.55) + 0.36 * sin(7 * a - 0.067 * r);
+        if (shine < 0.05) continue;
+        g.beginPath();
+        g.ellipse(0, 0, r, r * 0.46, 0, a, a + T / 80);
+        g.lineWidth = 0.65 + 0.82 * shine;
+        g.strokeStyle = `rgba(238,243,245,${fade * shine})`;
+        g.stroke();
+      }
+    }
+    for (const [dx, life, size] of [
+      [-16, 0.19, 1],
+      [-7, 0.32, 1.6],
+      [3, 0.28, 1.3],
+      [12, 0.21, 1.4],
+      [16, 0.14, 0.8],
+    ]) {
+      if (age >= life) continue;
+      const p = age / life;
+      g.beginPath();
+      g.ellipse(dx * p, -560 * age * (life - age), size, size * 1.3, 0, 0, T);
+      g.fillStyle = `rgba(255,255,255,${1 - p * p})`;
+      g.fill();
+    }
+    g.restore();
+  }
+  drawDew(g, age, tone);
+  g.restore();
+}
+
 // Calculate the edge map once from the original image, before simulated defocus.
 function roomLayers(image) {
   const make = () => {
@@ -2057,6 +2733,7 @@ function roomLayers(image) {
   s.drawImage(edges, 0, 0);
   s.filter = "none";
   glassFissure(e, true);
+  drawShard(e, true);
   return { soft, edges };
 }
 
@@ -2762,29 +3439,9 @@ function drawFocus(t, age) {
     }
   }
 }
-// This is the next puzzle's small ripple on the floor, not the repair wave.
-function ripple(age) {
-  const [x, y] = screen([636, 790]);
-  const u = reduced() ? 0.34 : (age % 4.4) / 4.4;
-  g.save();
-  g.translate(x, y);
-  g.scale(view.s, view.s * 0.25);
-  g.lineWidth = 2.5;
-  g.shadowColor = "#c3e6e8";
-  g.shadowBlur = 4;
-  for (let i = 0; i < 3; i++) {
-    const f = u - i * 0.072;
-    if (f <= 0) continue;
-    g.strokeStyle = `rgba(238,244,239,${0.86 * (1 - ease(f)) * ease(f / 0.09)})`;
-    g.beginPath();
-    g.ellipse(0, 0, 200 * f, 162 * f, 0, 0.1 + i * 0.5, T - 0.3 + i * 0.5);
-    g.stroke();
-  }
-  g.restore();
-}
 // Absorb the stroke in drawing order, then carry its last glint from the
 // snapped vertex to the precise point where the finger or mouse lifted.
-function repair(age) {
+function repair(age, g, light, match, impact, screen, ink, showFacets) {
   const warp = reduced() ? 1 : ease(age / 0.77);
   const flow = ease((age - 0.77) / 0.53);
   const points = match.snap;
@@ -2795,9 +3452,9 @@ function repair(age) {
   else if (flow < 1) ink([moving, ...points.slice(i + 1)], 1 - 0.4 * flow);
   g.save();
   g.globalCompositeOperation = "lighter";
-  const reverse = distance(points[0], lamps[3]) < 1;
-  for (let j = 0; j < 4; j++) {
-    const [x, y] = screen(lamps[reverse ? 3 - j : j]);
+  const facets = showFacets ? showFacets(points) : [];
+  for (const [j, point] of facets.entries()) {
+    const [x, y] = screen(point);
     const v =
       (0.35 + 0.6 * ease((warp - j * 0.16) / 0.42)) *
       (1 - ease((flow - j / 3 + 0.12) / 0.2));
@@ -2839,13 +3496,17 @@ function tick() {
         break;
       case "snap":
         unfocusedRoom();
-        repair(age);
+        repair(age, g, light, match, impact, screen, ink, (points) =>
+          distance(points[0], lamps[3]) < 1 ? lamps.slice().reverse() : lamps,
+        );
         if (age >= snapDuration) enter("reveal");
         break;
       case "reveal":
         if (age < waveDuration) {
-          wave ??= createRefraction(scene, view, impact);
-          wave.draw(age / waveDuration, sunTime);
+          wave ??= createRefraction(g, scene.soft, scene.edges, view, impact);
+          const shown = wave.draw(age / waveDuration);
+          sunOnGlass(view, sunTime, false, (p) => 1 - shown(p));
+          sunOnGlass(view, sunTime, true, shown);
           const k = 1 - ease(age / 0.36);
           light("core", ...screen(impact), 8 + 16 * (1 - k), k);
         } else {
@@ -2855,11 +3516,15 @@ function tick() {
         break;
       case "edges": {
         restoredRoom();
-        ripple(age);
+        // Let the eye rest on the newly visible contours before the first drop.
+        g.save();
+        g.globalAlpha = ease(age / 1.2);
+        waterDetail(g, view, age + 2.4, scene.edges);
+        g.restore();
         if (age >= 9.5 && !camera.busy() && playerJourney) {
           g.restore();
           close();
-          playerJourney.start(2);
+          playerJourney.start(2, age + 2.4);
           return;
         }
         break;
@@ -2926,7 +3591,7 @@ function mountJourney() {
   const props = [
     null,
     null,
-    [636, 756, 74],
+    shardPose,
     [377.5, 527.5, (115 * 120) / 264],
     [1080, 611, 74],
     [929, 397, 208],
@@ -2936,7 +3601,7 @@ function mountJourney() {
   const sites = [
     null,
     null,
-    [636, 756, 125, 78],
+    null,
     [397, 531, 105, 76],
     [1080, 611, 100, 105],
     null,
@@ -3057,13 +3722,13 @@ function emit(px, py, t) {
   }
   source = [px, py, t];
 }
-function brush(t, cursor) {
+function brush(t, cursor, drawing = id !== null) {
   if (!cursor) return;
   const x = cursor[0] * R,
     y = cursor[1] * R;
   g.save();
   g.globalCompositeOperation = "lighter";
-  if (id === null) {
+  if (!drawing) {
     if (reduced()) clearTrail();
     let expired = 0;
     for (const [px, py, born, angle] of pathDust) {
@@ -3523,6 +4188,7 @@ function fitShape(n, path) {
     original.drawImage(image, 0, 0, W, H);
     // Restoring vision does not mend the pane.
     glassFissure(original, false);
+    drawShard(original, false);
     const frame = original.getImageData(0, 0, W, H);
     const rgb = frame.data;
     mend(rgb);
@@ -5480,6 +6146,7 @@ function inRoom(layer, paint) {
   g.rect(0, 0, 1440, 900);
   g.clip();
   g.drawImage(layer, 0, 0);
+  if (stage >= 3) drawDew(g, 3.65, layer === scene.edges ? 0 : 1);
   g.lineJoin = g.lineCap = "round";
   paint();
   g.restore();
@@ -5496,102 +6163,6 @@ function ellipse(x, y, a, b, color) {
   g.ellipse(x, y, a, b, 0, 0, T);
   g.fillStyle = color;
   g.fill();
-}
-// A drop briefly bends the original floor lines. Sample the untouched room
-// every time: there is no painted water surface, tint, silhouette or rim.
-const dropPeriod = 4.7, flatten = 0.48, impactY = 12;
-const waveAge = t => reduced() ? 0.39 : (t / dropPeriod) % 1;
-const waveFront = u => 158 * (1 - (1 - u) ** 2);
-let rippleField;
-function refractFloor(t) {
-  if (reduced()) return scene.edges;
-  if (!rippleField) {
-    const [cx,cy] = props[2], half = 164, height = 82;
-    const x = cx - half, y = cy + impactY - height;
-    const ctx = surface(1440,900).getContext("2d");
-    ctx.drawImage(scene.edges,0,0);
-    const src = ctx.getImageData(x,y,2*half,2*height);
-    const frame = ctx.createImageData(src.width,src.height);
-    // Group pixels along the projected wavefront; each band shares a slope.
-    const bands = Array.from({length:159},()=>[]);
-    for (let j=0;j<src.height;j++) for (let i=0;i<src.width;i++) {
-      const d = Math.round(hypot(i-half,(j-height)/flatten));
-      if (d < bands.length) bands[d].push(4*(j*src.width+i));
-    }
-    rippleField = {ctx,src,frame,bands,x,y,stamp:-1};
-  }
-  const {ctx,src,frame,bands,x,y} = rippleField;
-  const stamp = Math.floor(t*36);
-  if (stamp === rippleField.stamp) return ctx.canvas;
-  rippleField.stamp = stamp;
-  const u = waveAge(t), front = waveFront(u);
-  const out = frame.data, pixels = src.data, row = src.width*4;
-  out.set(pixels);
-  for (let d=Math.max(0,Math.floor(front-54));d<=Math.min(158,Math.ceil(front+9));d++) {
-    const gap = front-d;
-    const dy = 3.4*sin(0.31*gap)*ease((gap+9)/10)*ease((54-gap)/44)*
-      (1-u)**1.4*ease(front/14)*ease((158-d)/30);
-    if (abs(dy)<0.03) continue;
-    const offset = Math.floor(dy)*row, f = dy-Math.floor(dy);
-    for (const i of bands[d]) {
-      const k = i+offset;
-      for (let c=0;c<3;c++) out[i+c] = pixels[k+c]*(1-f)+pixels[k+row+c]*f;
-    }
-  }
-  ctx.putImageData(frame,x,y);
-  return ctx.canvas;
-}
-function pool(t, focus) {
-  const [cx,cy,r] = props[2];
-  const u = waveAge(t), front = waveFront(u), age = u*dropPeriod;
-  const still = reduced();
-  g.save();
-  g.translate(cx,cy+impactY);
-  g.globalCompositeOperation = "lighter";
-  // Broken glints on two advancing crests, never a closed outline.
-  for (let j=0;j<2;j++) {
-    const a = front-19*j;
-    if (a<1) continue;
-    const fade = ease(a/10)*ease((156-a)/93)*(j ? 0.36 : 0.66);
-    for (let i=0;i<64;i++) {
-      const angle = T*i/64 + j*0.42;
-      const shine = Math.max(0,cos(angle*3+0.65)+0.4*sin(angle*7-a*0.05));
-      if (shine<0.09) continue;
-      g.beginPath();
-      g.ellipse(0,0,a,a*flatten,0,angle,angle+T/64);
-      g.lineWidth = 0.85+0.55*shine;
-      g.strokeStyle = `rgba(206,231,242,${fade*shine})`;
-      g.stroke();
-    }
-  }
-  // The same four points are used by the closed-eye memory. Tiny horizontal
-  // reflections pick them out successively instead of tracing a solid shape.
-  const contour = shape(2);
-  for (let i=0;i<240;i+=3) {
-    const [a,b] = contour[i], x = a*r, y = b*r-impactY;
-    const gap = front-hypot(x,y/flatten);
-    const catchLight = still ? 0.72 : ease((gap+19)/25)*ease((100-gap)/74)*ease((1-u)/0.29);
-    const tip = i%60===0;
-    const sparkle = 0.5+0.5*cos(i*4.37+t*2.1);
-    const strength = Math.max(focus*0.83,catchLight)*(tip ? 0.98 : 0.08+0.55*sparkle**2);
-    if (strength<0.025) continue;
-    const drift = tip ? 0 : sin(0.31*gap)*catchLight;
-    const sx = x+drift*3.2, sy = y+drift*1.4;
-    const width = tip ? 5.4 : 1.3+2.5*sparkle;
-    mark([[sx-width,sy],[sx+width,sy]],`rgba(200,225,239,${strength*0.69})`,tip?1.6:1.05);
-    if (tip) light("gray",sx,sy,6,strength*0.92,0.61);
-  }
-  if (!still && age<0.3) {
-    for (const [dx,life,size] of [[-12,.19,1.3],[-6,.28,2.1],[3,.3,1.5],[9,.24,2],[13,.16,1]]) {
-      const p = age/life;
-      if (p<1) light("gray",dx*p,-490*age*(life-age),size,.85*(1-p*p));
-    }
-  }
-  if (!still && u>0.89) {
-    const p = (u-0.89)/0.11;
-    light("gray",0,-84*(1-p*p),2.3,ease(p*4)*0.91,1.3+p);
-  }
-  g.restore();
 }
 // Generate independent sensor reads of one stable CRT trace. A rolling mean in
 // display coordinates rejects changing snow; unattended static stays noisy.
@@ -5658,7 +6229,9 @@ function observe(t) {
     focus = attention();
   switch (stage) {
     case 2:
-      inRoom(refractFloor(time), () => pool(time, focus));
+      g.drawImage(scene.edges, ...roomFrame.rect);
+      waterDetail(g, roomFrame, clock, scene.edges);
+      breatheOnGlass(t);
       break;
     case 3:
       inRoom(vision.gray, () => {
@@ -5706,13 +6279,13 @@ function reward(a) {
   const t = reduced() ? 0 : clock + a;
   switch (stage) {
     case 2:
-      inRoom(vision.gray, () => {
-        vision.noise(t, 0.77 * ease((a - 1.1) / 1.6), 1440, 900);
-        g.save();
-        g.globalAlpha = 1 - ease((a - 0.4) / 2.2);
-        pool(t, 1);
-        g.restore();
-      });
+      g.drawImage(vision.gray, ...roomFrame.rect);
+      waterDetail(g, roomFrame, clock, vision.gray, 1);
+      g.save();
+      g.translate(roomFrame.x, roomFrame.y);
+      g.scale(roomFrame.s, roomFrame.s);
+      vision.noise(clock, 0.74 * ease((a - durations[2] - 1.4) / 1.6), 1440, 900);
+      g.restore();
       break;
     case 3:
       inRoom(vision.gray, () => {
@@ -6014,6 +6587,154 @@ function systems(a) {
   if (a > 3.1) whisper.textContent = "行动系统 · 离线";
 }
 
+  // The room camera owns pointer capture, including a second finger taking
+// over the gesture. Do not reset it while the pen is down or being cancelled.
+let waterSpeed, refraction, releasePoint, moved, tap, tapTime;
+const normalLabel = canvas.getAttribute("aria-label");
+function resetReflection() {
+  waterSpeed = 1;
+  refraction = releasePoint = tap = null;
+  tapTime = -100;
+  canvas.setAttribute(
+    "aria-label",
+    stage === 2
+      ? "左键或单指沿着碎玻璃和倒影一笔画回起点。滚轮或双指缩放，放大后按住右键或双指平移，按 0 恢复全景。"
+      : normalLabel,
+  );
+}
+function waterTime(dt) {
+  const target = ["draw", "snap", "reveal"].includes(phase) ? 0.2 : 1;
+  const blend = 1 - Math.exp(-dt / 0.105);
+  clock += target * dt + (waterSpeed - target) * 0.105 * blend;
+  waterSpeed += (target - waterSpeed) * blend;
+}
+function waterPhase(next) {
+  phase = panel.dataset.phase = next;
+  since = now();
+  hover = null;
+  clearTrail();
+}
+const waterPen = {
+  ready: () => stage === 2 && phase === "observe" && !!vision,
+  start(p) {
+    waterPhase("draw");
+    path = [unit(p)];
+    tapTime = lastFail = -100;
+    moved = false;
+  },
+  move(p) {
+    const q = unit(p);
+    if (distance(path[0], q) * R > 4) moved = true;
+    if (path.length < 5000 && distance(path.at(-1), q) * R > 0.35) path.push(q);
+  },
+  cancel() {
+    path = [];
+    if (phase === "draw") waterPhase("observe");
+  },
+  end(p, e) {
+    waterPen.move(p);
+    const stop = unit(p);
+    if (!moved) {
+      tap = stop;
+      tapTime = now();
+      path = [];
+    } else {
+      if (distance(stop, path.at(-1)) > 0) path.push(stop);
+      // Score against the undisturbed mirror regardless of the current crest.
+      paired = fitShape(2, path);
+      if (paired) {
+        releasePoint = roomFrame.local(p);
+        transition("snap");
+        return;
+      }
+      failures++;
+      lastFail = now();
+    }
+    waterPhase("observe");
+    if (e.pointerType !== "touch" && roomFrame.contains(p)) hover = stop;
+  },
+};
+function waterHover(e) {
+  if (
+    phase !== "observe" ||
+    explore.busy() ||
+    e.buttons ||
+    e.pointerType === "touch"
+  )
+    return;
+  const p = at(e);
+  hover = roomFrame.contains(p) ? unit(p) : null;
+  if (hover) emit(p[0] - origin[0], p[1] - origin[1], now());
+  else clearTrail();
+}
+// Sweep only the real glass, leaving the fourth corner for the player to infer.
+function breatheOnGlass(t) {
+  const fade = phase === "snap" ? 1 - ease((t - since) / 0.6) : 1;
+  if (fade <= 0) return;
+  const cycle = (clock - 2.4 + dropPeriod) % dropPeriod;
+  const size = Math.max(0.58, Math.min(1.6, roomFrame.s));
+  g.save();
+  g.globalCompositeOperation = "lighter";
+  for (let i = 0; i < 3; i++) {
+    const [x, y] = px(shape(2)[i * 60]);
+    const dt = cycle - (0.86 + i * 1.05);
+    const breath = reduced() ? 0.55 : ease(1 - abs(dt) / (dt < 0 ? 0.84 : 1.1));
+    const power = fade * breath;
+    light("gray", x, y, size * (20 + 19 * breath), 0.4 * power, 0.85);
+    light("gray", x, y, size * (7 + 7 * breath), 0.92 * power);
+    light("gray", x, y, size * 19, 0.6 * power, 0.17);
+  }
+  g.restore();
+}
+function waterInk(t) {
+  const down = phase === "draw";
+  const elapsed = t - lastFail;
+  g.save();
+  g.translate(...origin);
+  g.lineJoin = g.lineCap = "round";
+  if (tap && t - tapTime < 0.4)
+    light(
+      "core",
+      tap[0] * R,
+      tap[1] * R,
+      13,
+      0.52 * (1 - ease((t - tapTime) / 0.4)),
+    );
+  if (!down && failures > 1 && elapsed < 4 && !reduced()) {
+    // A missed loop gets a fleeting glimmer along the reflected edge only.
+    const i = 120 + Math.floor(98 * ((elapsed / 2) % 1));
+    trace(i, i + 21, 0.68 * ease(elapsed / 0.65) * ease(4 - elapsed), t);
+  }
+  line(path, 0, down ? 1 : (1 - ease(elapsed / 0.82)) ** 2);
+  if (down || !explore.busy()) brush(t, down ? path.at(-1) : hover, down);
+  g.restore();
+}
+function waterSnap(age) {
+  function ink(points, alpha = 1) {
+    g.save();
+    g.translate(...origin);
+    g.lineCap = g.lineJoin = "round";
+    line(points, 0, alpha);
+    g.restore();
+  }
+  repair(age, g, light, paired, unit(roomFrame.point(releasePoint)), px, ink);
+}
+function restoreLight(progress) {
+  refraction ??= createRefraction(
+    g,
+    scene.edges,
+    vision.gray,
+    roomFrame,
+    releasePoint,
+  );
+  const shown = refraction.draw(progress);
+  waterDetail(g, roomFrame, clock, null, shown([649, 516]));
+  if (!reduced() && progress < 0.1) {
+    const k = ease(progress * 10);
+    light("core", ...roomFrame.point(releasePoint), 8 + 16 * k, 1 - k);
+  }
+}
+
   function align() {
     const prop = stage === 6 ? fragmentPose(mode) : props[stage];
     origin = roomFrame.point(prop);
@@ -6025,14 +6746,20 @@ function systems(a) {
     update: (view) => {
       roomFrame = view;
       align();
+      if (stage === 2) {
+        hover = null;
+        clearTrail();
+        refraction = null;
+      }
       if (stage === 5) {
         tracker ??= createTracker();
         tracker.reset();
         if (phase !== "draw" && phase !== "closing") flightPoints = [];
       }
     },
+    pen: waterPen,
     release: (p) => {
-      if (phase === "observe") remember(now(), p);
+      if (stage !== 2 && phase === "observe") remember(now(), p);
     },
   });
   function cancelHold() {
@@ -6118,8 +6845,9 @@ function systems(a) {
       b.classList.toggle("stored", !!(stored & (1 << j)));
     }
   }
-  function start(n) {
+  function start(n, elapsed = 2.4) {
     cancelAnimationFrame(frame);
+    explore.reset();
     phase = null;
     mode = 0;
     stage = n;
@@ -6127,7 +6855,8 @@ function systems(a) {
     failures = 0;
     mirror = null;
     paired = null;
-    clock = 0;
+    clock = n === 2 ? elapsed : 0;
+    resetReflection();
     lastFail = -99;
     panel.dataset.stage = stage;
     panel.setAttribute("aria-label", titles[stage]);
@@ -6201,6 +6930,7 @@ function systems(a) {
   });
   window.addEventListener("resize", resize);
   canvas.onpointerdown = (e) => {
+    if (stage === 2) return;
     if (
       e.button !== 0 ||
       id !== null ||
@@ -6226,6 +6956,7 @@ function systems(a) {
     }
   };
   canvas.onpointermove = (e) => {
+    if (stage === 2) return waterHover(e);
     if (id !== null && id !== e.pointerId) return;
     const p = at(e);
     if (holdTimer !== null) {
@@ -6329,7 +7060,7 @@ function systems(a) {
     const anchors = [
       null,
       null,
-      [0, 60, 120, 180],
+      [],
       [0, 240],
       [0, 120],
       [0],
@@ -6363,10 +7094,6 @@ function systems(a) {
       light("hot", a * R, b * R, Math.min(6, R * 0.06), 0.9);
     }
     if (id === null) {
-      if (stage === 2) {
-        if (more) trace(0, 120, 0.44, f);
-        if (help) trace(120, 240, 0.36, f);
-      }
       if (stage === 3 && more) anchors.push(40, 120, 200);
       if (stage === 4 && more) trace(124, 236, 0.54, f);
       if (stage === 5 && more) anchors.push(60, 180);
@@ -6395,7 +7122,7 @@ function systems(a) {
     const prompts = [
       "",
       "",
-      "沿着倒影，回到起点。",
+      "",
       "记住两座峰之间的低谷。",
       "沿着叶缘，回到叶尖。",
       "再越过一次交点。",
@@ -6435,17 +7162,18 @@ function systems(a) {
         alpha,
       );
   }
-  const durations = [0, 0, 3.3, 2.9, 12.8, 4.1, 4.8, 7.6];
+  const durations = [0, 0, waveDuration, 2.9, 12.8, 4.1, 4.8, 7.6];
   // The repaired room rests briefly, then the next organ comes online without
   // asking the player to select a chapter.
-  const rests = [0, 0, 1.8, 1.5, 2.4, 2, 2.4, 0];
+  const rests = [0, 0, 3, 1.5, 2.4, 2, 2.4, 0];
   function tick() {
     if (!panel.open) return;
     const t = now(),
       age = t - since,
       dt = Math.min(0.12, t - previous);
     previous = t;
-    if (phase === "observe") clock += dt;
+    if (stage === 2) waterTime(dt);
+    else if (phase === "observe") clock += dt;
     g.fillStyle = "#000";
     g.fillRect(0, 0, w, h);
     g.save();
@@ -6457,7 +7185,8 @@ function systems(a) {
     switch (phase) {
       case "observe":
         observe(t);
-        notice(t);
+        if (stage === 2) waterInk(t);
+        else notice(t);
         break;
       case "closing":
         aperture(1 - ease(age / (reduced() ? 0.1 : 0.57)), () => observe(t));
@@ -6468,6 +7197,11 @@ function systems(a) {
         if (age >= (reduced() ? 0.11 : 0.56)) transition("observe");
         break;
       case "draw":
+        if (stage === 2) {
+          observe(t);
+          waterInk(t);
+          break;
+        }
         inner(t, age);
         // Between fragments, or when the memory extends past the enlarged
         // frame, the eye reopens by itself so the view can be readjusted.
@@ -6479,20 +7213,26 @@ function systems(a) {
           transition("opening");
         break;
       case "snap":
-        snap(age);
-        if (age >= 1.36) transition("reveal");
+        if (stage === 2) {
+          observe(t);
+          waterSnap(age);
+        } else snap(age);
+        if (age >= (stage === 2 ? snapDuration : 1.36)) transition("reveal");
         break;
       case "reveal": {
         const end = durations[stage];
         const a = reduced() ? (age * end) / 1.5 : age;
-        aperture(ease(age / (reduced() ? 0.14 : 1.08)), () => reward(a));
+        if (stage === 2) {
+          restoreLight(clamp(a / end));
+          if (a >= end) refraction = null;
+        } else aperture(ease(age / (reduced() ? 0.14 : 1.08)), () => reward(a));
         if (a >= end) transition(stage === 7 ? "mirror" : "done");
         break;
       }
       case "done":
         if (stage !== 7) {
           reward(durations[stage] + age);
-          if (age >= rests[stage]) {
+          if (age >= rests[stage] && !explore.busy()) {
             g.restore();
             start(stage + 1);
             return;
