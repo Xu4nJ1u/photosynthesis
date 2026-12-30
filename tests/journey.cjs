@@ -1,0 +1,726 @@
+const fs = require("node:fs"),
+  assert = require("node:assert/strict"),
+  path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { chromium } = require("playwright-core");
+const root = path.resolve(__dirname, "..");
+const read = (name) =>
+  fs.readFileSync(path.join(root, "src/game", name + ".js"), "utf8");
+const { shape, fitShape } = new Function(
+  "const {sin,cos,hypot,abs,PI}=Math,T=PI*2;" +
+    read("route") +
+    read("shapes") +
+    ";return {shape,fitShape}",
+)();
+const chapters = [2, 3, 4, 5, 6, 7],
+  errors = [];
+const shots = process.argv.includes("--frames");
+function recognition() {
+  for (const n of chapters) {
+    const s = shape(n);
+    for (let m = 0; m < 8; m++)
+      assert.equal(!!fitShape(n, shape(m)), n === m, `${n} vs ${m}`);
+    assert(
+      !fitShape(n, [
+        [-1, 0],
+        [0, 0.1],
+        [1, 0],
+      ]),
+    );
+    assert(!fitShape(n, s.slice(0, 100)));
+    assert(!fitShape(n, s.concat(s)));
+    assert(
+      fitShape(
+        n,
+        s.filter((_, i) => i % 10 === 0),
+      ),
+      `sparse ${n}`,
+    );
+    for (const start of [3, 6].includes(n) ? [0] : [0, 32, 90, 122, 161, 220]) {
+      const rotated = s.slice(start, 240).concat(s.slice(0, start + 1));
+      const pts = [3, 6].includes(n) ? s : rotated.slice(0, -3);
+      const ink = pts.map(([x, y], i) => [
+        0.92 * x + 0.04 + 0.022 * Math.sin(i * 0.26),
+        0.87 * y + 0.025 * Math.cos(i * 0.14),
+      ]);
+      for (const dir of [ink, ink.slice().reverse()])
+        assert(fitShape(n, dir), `wobble ${n}/${start}`);
+    }
+  }
+  assert(
+    !fitShape(
+      7,
+      shape(0).map(([x, y]) => [x, 0.73 * y]),
+    ),
+  );
+  assert(
+    fitShape(7, [
+      [0, -0.2],
+      [0.6, -0.72],
+      [1, -0.69],
+      [0.9, -0.15],
+      [0.65, 0],
+      [0.8, 0.35],
+      [0.6, 0.68],
+      [0.3, 0.55],
+      [0, 0.18],
+      [-0.37, 0.58],
+      [-0.71, 0.61],
+      [-0.78, 0.25],
+      [-0.63, 0],
+      [-0.96, -0.3],
+      [-1, -0.7],
+      [-0.57, -0.66],
+      [0, -0.23],
+    ]),
+  );
+}
+async function open(browser, filename, options = {}) {
+  const p = await browser.newPage({
+    viewport: { width: 1120, height: 700 },
+    offline: true,
+    ...options,
+  });
+  p.setDefaultTimeout(4500);
+  p.on("pageerror", (e) => errors.push(e.stack));
+  p.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  p.on("request", (r) => {
+    if (/^https?:/.test(r.url())) errors.push(r.url());
+  });
+  await p.clock.install({ time: new Date(2026, 1, 1) });
+  await p.clock.pauseAt(new Date(2026, 1, 1, 0, 1));
+  await p.goto(pathToFileURL(path.join(root, filename + ".html")).href);
+  await p.clock.runFor(32);
+  return p;
+}
+async function step(p, ms, phase, stage) {
+  if (ms) {
+    await p.clock.fastForward(ms);
+    await p.clock.runFor(32);
+  }
+  assert.deepEqual(errors, []);
+  const state = await p
+    .locator("dialog[open]")
+    .evaluateAll((ds) =>
+      ds.map((d) => [d.id, d.dataset.phase, Number(d.dataset.stage)]),
+    );
+  assert.deepEqual(state, [["journey", phase, stage]]);
+}
+async function frame(p, name) {
+  if (shots)
+    await p.screenshot({ path: path.join(root, `dist/j-${name}.png`) });
+}
+async function stroke(p, points, touch = false) {
+  if (touch) {
+    const dev = await p.context().newCDPSession(p);
+    for (const [i, [x, y]] of points.entries())
+      await dev.send("Input.dispatchTouchEvent", {
+        type: i ? "touchMove" : "touchStart",
+        touchPoints: [{ x, y }],
+      });
+    await dev.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await dev.detach();
+  } else {
+    await p.mouse.move(...points[0]);
+    await p.mouse.down();
+    for (const pt of points.slice(1)) await p.mouse.move(...pt);
+    await p.mouse.up();
+  }
+}
+function project(p, u, v) {
+  const { width: w, height: h } = p.viewportSize(),
+    s = Math.min(w / 1440, h / 900);
+  return [(w - s * 1440) / 2 + u * s, (h - s * 900) / 2 + v * s];
+}
+const locations = [
+  null,
+  null,
+  [636, 756],
+  [377, 527],
+  [1080, 611],
+  [929, 397],
+  [1375, 432],
+  [1146, 750],
+];
+async function until(p, phase, n, max = 20000) {
+  for (let elapsed = 0; elapsed <= max; elapsed += 80) {
+    const state = await p.evaluate(() => {
+      const d = document.querySelector("#journey");
+      return d.open ? [d.dataset.phase, +d.dataset.stage] : null;
+    });
+    if (state && state[0] === phase && state[1] === n) {
+      await p.clock.runFor(24);
+      return;
+    }
+    await p.clock.fastForward(80);
+    await p.clock.runFor(16);
+  }
+  throw Error(`journey did not reach ${phase} at stage ${n}`);
+}
+async function discover(p, n, touch, site = locations[n]) {
+  const pt = project(p, ...site);
+  if (touch) await p.touchscreen.tap(...pt);
+  else await p.mouse.click(...pt);
+  await p.clock.runFor(32);
+  const state = await p.evaluate(() => {
+    const d = document.querySelector("#journey");
+    return {
+      phase: d.dataset.phase,
+      found: d.dataset.found,
+      stage: +d.dataset.stage,
+    };
+  });
+  assert.equal(state.stage, n);
+  assert(["closing", "draw"].includes(state.phase), JSON.stringify(state));
+  assert.equal(state.found, "true", `find ${n} at ${site}`);
+}
+// Independent measurements of the prop positions, including the last
+// collected spiral (the middle arc of the vine, given our 0,2,1 order).
+const target = [
+  null,
+  null,
+  [636, 756, 74],
+  [377.5, 527.5, (115 * 120) / 264],
+  [1080, 611, 74],
+  [929, 397, 208],
+  [736.63, 290.22, 75.16],
+  [1146, 750, 94],
+];
+function ink(p, n, which = n) {
+  const { width: w, height: h } = p.viewportSize();
+  const [u, v, r] = target[n];
+  const R = r * Math.min(w / 1440, h / 900),
+    [x, y] = project(p, u, v);
+  const list = shape(which)
+    .filter((_, i) => i % 6 === 0)
+    .map(([a, b], i) => [
+      x + R * (a + 0.026 * Math.sin(i)),
+      y + R * (b + 0.025 * Math.cos(0.67 * i)),
+    ]);
+  return n % 2 ? list.reverse() : list;
+}
+async function pixels(p) {
+  return p.locator("#field").evaluate((c) => {
+    const ctx = c.getContext("2d"),
+      w = c.width,
+      h = c.height,
+      d = ctx.getImageData(0, 0, w, h).data;
+    const drawing = c.closest("dialog").dataset.phase === "draw";
+    const scale = Math.min(w / 1440, h / 900),
+      left = (w - scale * 1440) / 2,
+      top = (h - scale * 900) / 2;
+    let color = 0,
+      green = 0,
+      gray = 0,
+      energy = 0,
+      noise = 0,
+      count = 0,
+      black = 0;
+    for (let y = 0; y < h; y += 3)
+      for (let x = 0; x < w; x += 3) {
+        if (!drawing && (x < left || x >= w - left || y < top || y >= h - top))
+          continue;
+        const i = (y * w + x) * 4,
+          r = d[i],
+          g = d[i + 1],
+          b = d[i + 2];
+        count++;
+        if (Math.max(r, g, b) - Math.min(r, g, b) > 12) color++;
+        if (g > r + 15 && g > b + 15) green++;
+        if (!r && !g && !b) black++;
+        if (r > 40 && r < 215) gray++;
+        if (
+          x > left + 331 * scale &&
+          x < left + 365 * scale &&
+          y > top + 526 * scale &&
+          y < top + 549 * scale
+        ) {
+          noise += Math.abs(r - d[i + 8]);
+          energy++;
+        }
+      }
+    return {
+      color: color / count,
+      green: green / count,
+      gray: gray / count,
+      black: black / count,
+      noise: noise / energy,
+    };
+  });
+}
+// Compare rendered pixels independently of the controller state. Count isolated
+// points in the flight corridor, away from the current butterfly and window rim.
+async function lightTrail(p) {
+  return p.locator("#field").evaluate((c) => {
+    const image = c.getContext("2d").getImageData(745, 217, 180, 190).data;
+    let spots = 0;
+    for (let y = 4; y < 186; y++)
+      for (let x = 4; x < 176; x++) {
+        const i = (y * 180 + x) * 4;
+        if (
+          image[i + 1] > 205 &&
+          image[i] > 237 &&
+          image[i + 1] - Math.max(image[i + 17], image[i - 15]) > 16
+        )
+          spots++;
+      }
+    return spots;
+  });
+}
+async function pupil(p) {
+  return p.locator("#field").evaluate((c) => {
+    const data = c.getContext("2d").getImageData(510, 200, 100, 100).data;
+    let total = 0;
+    for (let i = 0; i < data.length; i += 4) total += data[i] - data[i + 2];
+    return total / 10000;
+  });
+}
+async function opening(p) {
+  await stroke(
+    p,
+    Array.from({ length: 49 }, (_, i) => [
+      560 + 187 * Math.cos((i * Math.PI) / 24),
+      326 + 187 * Math.sin((i * Math.PI) / 24),
+    ]),
+  );
+  await p.clock.fastForward(8100);
+  await p.clock.runFor(48);
+  assert.equal(await p.getAttribute("#boundary", "data-phase"), "observe");
+  assert(await p.isHidden("#toBoundary"));
+  assert.equal(
+    await p.locator("#boundary .roomTools, #retryBoundary").count(),
+    0,
+  );
+  await stroke(p, [
+    project(p, 1066, 150),
+    project(p, 918, 224),
+    project(p, 986, 308),
+    project(p, 810, 445),
+  ]);
+  // Times from release, including the frames used to render each transition.
+  let elapsed = 0;
+  for (const [ms, phase] of [
+    [1400, "snap"],
+    [1500, "reveal"],
+    [5000, "reveal"],
+    [5950, "reveal"],
+    [6100, "edges"],
+    [15400, "edges"],
+  ]) {
+    await p.clock.fastForward(ms - elapsed - 32);
+    await p.clock.runFor(32);
+    assert.equal(
+      await p.getAttribute("#boundary", "data-phase"),
+      phase,
+      `${ms} ms`,
+    );
+    elapsed = ms;
+  }
+  assert(await p.isHidden("#journeyForward"));
+  await p.clock.fastForward(400);
+  await p.clock.runFor(48);
+  assert(await p.isHidden("#boundary"));
+  await step(p, 0, "observe", 2);
+}
+async function play(p, n, touch = false) {
+  const press = (sel) => (touch ? p.tap(sel) : p.click(sel));
+  await step(p, 80, "observe", n);
+  const before = await pixels(p);
+  assert(before.black < 0.97);
+  assert.equal(await p.getAttribute("#journey", "data-found"), "false");
+  await frame(p, (touch ? "narrow-" : "wide-") + n);
+  if (n === 4) assert(before.color < 0.001);
+  assert.equal(await p.locator("#jEye").count(), 0);
+  assert.equal(await p.locator("#jNext").count(), 0);
+  // Clicking elsewhere leaves the eyes open and grants no fragment.
+  const wrong = project(p, 888, 227);
+  if (touch) await p.touchscreen.tap(...wrong);
+  else await p.mouse.click(...wrong);
+  await step(p, 900, "observe", n);
+  assert.equal(await p.getAttribute("#journey", "data-found"), "false");
+  assert.equal(await p.getAttribute("#journey", "data-stored"), "0");
+  if (n === 6 && !touch) await frame(p, "snow");
+  if (n === 6) {
+    for (const [m, bits] of [
+      [0, 1],
+      [2, 5],
+      [1, 7],
+    ]) {
+      if (m) {
+        await press(`#jModes button:nth-child(${m + 1})`);
+        await step(p, 140, "observe", n);
+        assert.equal(await p.getAttribute("#journey", "data-found"), "false");
+      }
+      const site = m === 0 ? locations[6] : m === 1 ? [715, 302] : [94, 445];
+      await discover(p, n, touch, site);
+      assert.equal(
+        await p.getAttribute("#journey", "data-stored"),
+        String(bits),
+      );
+      await until(p, "draw", n, 2500);
+      if (bits !== 7) {
+        assert((await pixels(p)).black > 0.92, `glimpse ${bits}`);
+        // Even a complete spiral cannot be accepted before all three parts exist.
+        await stroke(p, ink(p, n), touch);
+        await p.clock.runFor(32);
+        assert.equal(await p.getAttribute("#journey", "data-phase"), "draw");
+        await until(p, "observe", n, 5000);
+        assert.equal(
+          await p.getAttribute("#journey", "data-stored"),
+          String(bits),
+        );
+        continue;
+      }
+    }
+  } else {
+    await discover(p, n, touch);
+    await until(p, "draw", n, 2500);
+  }
+  const dark = (await pixels(p)).black;
+  assert(dark > 0.92, `closed stage ${n} black=${dark}`);
+  if (!touch) await frame(p, "ink-" + n);
+  await stroke(
+    p,
+    n === 7
+      ? ink(p, n, 5)
+      : [
+          [120, 230],
+          [195, 245],
+          [260, 230],
+        ],
+    touch,
+  );
+  await step(p, 800, "draw", n);
+  if (n === 6)
+    assert.equal(await p.getAttribute("#journey", "data-stored"), "7");
+  await stroke(p, ink(p, n), touch);
+  await step(p, 450, "snap", n);
+  await step(p, 1000, "reveal", n);
+  if (n === 4 && !touch) {
+    await step(p, 2450, "reveal", n);
+    const mid = await pixels(p);
+    assert(mid.green > 0.001 && mid.color < 0.12);
+    await frame(p, "veins");
+    await step(p, 4000, "reveal", n);
+    await frame(p, "rust");
+    await step(p, 5400, "reveal", n);
+  }
+  if (n === 5 && !touch) {
+    await step(p, 1350, "reveal", n);
+    await frame(p, "echo");
+  }
+  if (n === 7 && !touch) {
+    await step(p, 5500, "reveal", n);
+    await frame(p, "approach");
+  }
+  if (n < 7) {
+    await until(p, "done", n, 16000);
+    const after = await pixels(p);
+    if (n === 2 || n === 3)
+      assert(after.color < 0.003 && after.gray > 0.32, JSON.stringify(after));
+    if (n === 4) assert(after.color > 0.42);
+    if (n === 6)
+      assert.equal(await p.textContent("#jWhisper"), "行动系统 · 离线");
+    if (!touch) await frame(p, "done-" + n);
+    // No manual chapter selection: the repair leads directly to the next stage.
+    await until(p, "observe", n + 1, 5000);
+    assert.equal(await p.locator("#jNext").count(), 0);
+    return;
+  }
+  await until(p, "mirror", n, 17000);
+  const { width: w, height: h } = p.viewportSize();
+  const line = (y) => [
+    [w * 0.11, h * y],
+    [w * 0.89, h * y],
+  ];
+  if (!touch) await frame(p, "dust");
+  const dusty = touch ? 0 : await pupil(p);
+  await stroke(p, line(0.34), touch);
+  await step(p, 400, "mirror", n);
+  if (!touch) {
+    const wiped = await pupil(p);
+    assert(wiped > dusty + 8);
+    await frame(p, "wipe");
+    await p.setViewportSize({ width: 1118, height: 700 });
+    await p.clock.runFor(90);
+    await p.setViewportSize({ width: 1120, height: 700 });
+    await p.clock.runFor(90);
+    assert(Math.abs((await pupil(p)) - wiped) < 5, "wipe survives resize");
+  }
+  for (const y of [0.47, 0.59, 0.71, 0.21, 0.82])
+    await stroke(p, line(y), touch);
+  await step(p, 180, "ending", n);
+  await step(p, 2520, "ending", n);
+  await frame(p, touch ? "mobile-portrait" : "portrait");
+  const opened = touch ? 0 : await pupil(p);
+  await step(p, 805, "ending", n);
+  if (!touch) {
+    await frame(p, "blink");
+    assert((await pupil(p)) < opened - 10);
+  }
+  await step(p, 4500, "done", n);
+  assert.equal(await p.textContent("#jWhisper"), "我看见了。");
+  assert.equal(await p.locator("#jNext").count(), 0);
+  // Only after the final caption appears does a tiny diode on the left mirror
+  // frame begin the second Morse stream; holding it opens the hidden letter.
+  const rim = Math.min(w, h) * 0.037,
+    W = Math.min(w - 2 * rim, h * 1.53),
+    left = w / 2 - W / 2,
+    lx = left - rim * 0.5,
+    ly = rim + (h - 2 * rim) * 0.32;
+  assert(
+    (await p.evaluate(() => document.querySelector("#lightLetter").open)) ===
+      false,
+  );
+  await p.locator("#field").focus();
+  await p.keyboard.down("Enter");
+  await p.clock.fastForward(450);
+  await p.keyboard.up("Enter");
+  await p.clock.runFor(40);
+  assert.equal(
+    await p.evaluate(() => document.querySelector("#lightLetter").open),
+    false,
+    "short hold must not open the letter",
+  );
+  await p.keyboard.down("Enter");
+  await p.clock.fastForward(1250);
+  await p.keyboard.up("Enter");
+  await p.clock.runFor(60);
+  assert.equal(
+    await p.evaluate(() => document.querySelector("#lightLetter").open),
+    true,
+    "final mirror signal lamp opens the letter",
+  );
+  const letterText = fs
+    .readFileSync(path.join(root, "src/game/letter.txt"), "utf8")
+    .trim()
+    .replaceAll("\r\n", "\n");
+  assert.equal(
+    await p
+      .locator("#lightLetter p")
+      .evaluateAll((ps) => ps.map((x) => x.textContent).join("\n\n")),
+    letterText,
+  );
+  await p.click("#foldLetter");
+  await p.clock.runFor(40);
+  assert.equal(
+    await p.evaluate(() => document.querySelector("#lightLetter").open),
+    false,
+  );
+  assert.equal(await p.locator("#jAgain,#jReturn").count(), 0);
+  await p.keyboard.press("Escape");
+  if (touch) await step(p, 50, "observe", 7);
+  else assert(await p.isVisible("#awakening"));
+}
+// Measure the four corners as pixels, without using the game's projection.
+async function checkDiamond(p, expected) {
+  const points = await p.locator("#field").evaluate((c, corners) => {
+    const scale = c.width / c.clientWidth,
+      ctx = c.getContext("2d");
+    return corners.map(([x, y]) => {
+      const x0 = Math.round(x * scale) - 10,
+        y0 = Math.round(y * scale) - 10;
+      const d = ctx.getImageData(x0, y0, 21, 21).data;
+      let sx = 0,
+        sy = 0,
+        sum = 0;
+      for (let i = 0; i < 441; i++) {
+        const w = Math.max(0, d[i * 4] - 70);
+        sx += (x0 + (i % 21) + 0.5) * w;
+        sy += (y0 + Math.floor(i / 21) + 0.5) * w;
+        sum += w;
+      }
+      return [sx / sum / scale, sy / sum / scale];
+    });
+  }, expected);
+  for (const [i, [x, y]] of points.entries()) {
+    const [u, v] = expected[i];
+    assert(
+      Math.hypot(x - u, y - v) < 1.5,
+      `corner ${i}: ${x},${y} vs ${u},${v}`,
+    );
+  }
+}
+async function pan(p, [a, b]) {
+  await p.mouse.move(...a);
+  await p.mouse.down({ button: "right" });
+  await p.mouse.move(...b);
+  await p.mouse.up({ button: "right" });
+}
+async function exploreRoom(b) {
+  const p = await open(b, "dist/chapter-2");
+  const { width: w, height: h } = p.viewportSize(),
+    s0 = Math.min(w / 1440, h / 900),
+    center = project(p, 636, 756);
+  await pan(p, [
+    [400, 300],
+    [510, 370],
+  ]);
+  await step(p, 120, "observe", 2);
+  assert.equal(await p.locator("#journey .roomTools").count(), 0);
+  assert.equal(await p.getAttribute("#journey", "data-found"), "false");
+  const zoom = 1.2 ** 5,
+    scale = s0 * zoom;
+  await p.dispatchEvent("#field", "wheel", {
+    deltaY: -500,
+    clientX: center[0],
+    clientY: center[1],
+  });
+  await pan(p, [
+    [540, 390],
+    [582, 280],
+  ]);
+  await step(p, 100, "observe", 2);
+  // Wheel anchored at the pool, then a (+42, -110) drag.
+  const u0 = 720 + (center[0] - w / 2) / s0,
+    v0 = 450 + (center[1] - h / 2) / s0,
+    u1 = u0 + (w / 2 - center[0]) / scale,
+    v1 = v0 + (h / 2 - center[1]) / scale,
+    // The 12px drag over the clue also pans the view by (-12, -8).
+    ox = w / 2 - u1 * scale + 42 - 12,
+    oy = h / 2 - v1 * scale - 110 - 8;
+  const onScreen = ([u, v]) => [ox + u * scale, oy + v * scale];
+  const clueScreen = [
+    onScreen([636, 756])[0] + 12,
+    onScreen([636, 756])[1] + 8,
+  ];
+  await pan(p, [clueScreen, [clueScreen[0] - 12, clueScreen[1] - 8]]);
+  await step(p, 120, "observe", 2);
+  assert.equal(await p.getAttribute("#journey", "data-found"), "false");
+  await p.mouse.click(...clueScreen);
+  await p.clock.runFor(32);
+  assert.equal(await p.getAttribute("#journey", "data-found"), "true");
+  await until(p, "draw", 2, 2500);
+  const radius = 74;
+  const corners = [
+    [-1, 0],
+    [0, -0.73],
+    [1, 0],
+    [0, 0.73],
+  ].map(([a, b]) => onScreen([636 + a * radius, 756 + b * radius]));
+  await frame(p, "explore-closed");
+  await checkDiamond(p, corners);
+  await p.dispatchEvent("#field", "wheel", {
+    deltaY: -300,
+    clientX: 400,
+    clientY: 300,
+  });
+  await p.keyboard.press("0");
+  await p.clock.runFor(80);
+  await checkDiamond(p, corners);
+  await stroke(p, [...corners, corners[0]]);
+  await until(p, "snap", 2, 1000);
+  await p.close();
+  console.log(
+    "Magnified pool: drag threshold, four aligned afterimages, locked drawing passed",
+  );
+}
+async function verify(b) {
+  await exploreRoom(b);
+  const full = await open(b, "docs/index");
+  await opening(full);
+  for (const n of chapters) await play(full, n);
+  await full.close();
+  const mobile = await open(b, "dist/chapter-2", {
+    viewport: { width: 375, height: 812 },
+    hasTouch: true,
+    isMobile: true,
+    deviceScaleFactor: 2,
+    reducedMotion: "reduce",
+  });
+  for (const n of chapters) await play(mobile, n, true);
+  await mobile.close();
+  for (const n of chapters) {
+    const p = await open(b, `dist/chapter-${n}`, {
+      viewport:
+        n % 2 ? { width: 844, height: 390 } : { width: 1536, height: 480 },
+    });
+    await step(p, 810, "observe", n);
+    for (const size of [
+      { width: 1536, height: 480 },
+      { width: 375, height: 812 },
+      { width: 844, height: 390 },
+    ]) {
+      await p.setViewportSize(size);
+      await p.clock.runFor(90);
+      const bounds = () =>
+        p.locator("#field").evaluate((c) => {
+          const w = c.width,
+            h = c.height,
+            s = Math.min(w / 1440, h / 900),
+            l = (w - 1440 * s) / 2,
+            t = (h - 900 * s) / 2;
+          const data = c.getContext("2d").getImageData(0, 0, w, h).data;
+          let outside = 0,
+            corners = [0, 0, 0, 0];
+          for (let y = 0; y < h; y += 2)
+            for (let x = 0; x < w; x += 2) {
+              const i = 4 * (y * w + x);
+              if (!data[i] && !data[i + 1] && !data[i + 2]) continue;
+              if (x < l - 1 || x > w - l + 1 || y < t - 1 || y > h - t + 1)
+                outside++;
+              if (
+                Math.min(x - l, w - l - x) < 15 &&
+                Math.min(y - t, h - t - y) < 15
+              )
+                corners[Number(x > w / 2) + 2 * Number(y > h / 2)]++;
+            }
+          return { outside, corners };
+        });
+      await p.keyboard.press("0");
+      await p.clock.runFor(64);
+      const overview = await bounds();
+      assert.equal(overview.outside, 0);
+      assert(overview.corners.every((v) => v > 12));
+      await p.dispatchEvent("#field", "wheel", {
+        deltaY: -100,
+        clientX: size.width / 2,
+        clientY: size.height / 2,
+      });
+      await p.clock.runFor(64);
+      await pan(p, [project(p, 830, 195), project(p, 540, 245)]);
+      await p.clock.runFor(70);
+      const { outside } = await bounds();
+      assert.equal(outside, 0, `zoomed view bleeds outside padding ${n}`);
+    }
+    assert.equal(await p.locator("#jEye, #jNext").count(), 0);
+    await p.close();
+  }
+  if (process.argv.includes("--handbook")) {
+    const p = await open(b, "光合作用·关卡手册");
+    for (const n of chapters) {
+      await p.click(`[data-i="${n}"]`);
+      await p.fill("#note", `test ${n}`);
+      await p.click("#playMore");
+      await step(p, 120, "observe", n);
+      await p.keyboard.press("Escape");
+      await p.clock.runFor(48);
+      assert(await p.isHidden("#journey"));
+      assert.equal(await p.inputValue("#note"), `test ${n}`);
+    }
+    await p.close();
+  }
+  assert.deepEqual(errors, []);
+  console.log(
+    "Journey passed: eight chapters, touch, vision, fragments, mirror, replay",
+  );
+}
+(async () => {
+  recognition();
+  const b = await chromium.launch({
+    channel: process.env.BROWSER_CHANNEL || "msedge",
+  });
+  try {
+    await verify(b);
+  } finally {
+    await b.close();
+  }
+})().catch((e) => {
+  console.error(e, errors);
+  process.exitCode = 1;
+});
