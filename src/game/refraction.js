@@ -1,6 +1,6 @@
 // A phase front in the visible portion of the room. Sample the original
 // images, never the preceding animation frame, so the wave leaves no drift.
-function createRefraction(layers, view, release) {
+function createRefraction(g, beforeLayer, afterLayer, view, release) {
   const [left, top, width, height] = view.frame;
   const [px, py] = view.point(release);
   const density = Math.min(g.getTransform().a, 1600 / width);
@@ -29,8 +29,8 @@ function createRefraction(layers, view, release) {
     );
     return ctx.getImageData(0, 0, w, h).data;
   }
-  const before = sample(layers.soft),
-    after = sample(layers.edges);
+  const before = sample(beforeLayer),
+    after = sample(afterLayer);
   const frame = ctx.createImageData(w, h),
     out = frame.data;
   const clearPixels = new Uint32Array(after.buffer);
@@ -69,7 +69,7 @@ function createRefraction(layers, view, release) {
       (img[j] + fx * (img[j + 4] - img[j])) * fy
     );
   }
-  function draw(progress, sunTime) {
+  function draw(progress) {
     const still = reduced();
     const front = (far + 3 * pitch) * progress * (1.32 - 0.32 * progress);
     const power = still
@@ -125,14 +125,12 @@ function createRefraction(layers, view, release) {
     }
     ctx.putImageData(frame, 0, 0);
     g.drawImage(buffer, left, top, width, height);
-    // The sun is still moving while its blurred glints become sharp facets.
-    const shown = (p) =>
+    // Dynamic details can follow the same front without freezing their clock.
+    return (p) =>
       ease(
         ((front - distance(view.point(p), [px, py]) * scale) / pitch + 0.55) /
           1.12,
       );
-    sunOnGlass(view, sunTime, false, (p) => 1 - shown(p));
-    sunOnGlass(view, sunTime, true, shown);
   }
   return { draw };
 }

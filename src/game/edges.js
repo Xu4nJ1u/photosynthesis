@@ -72,5 +72,6 @@ function roomLayers(image) {
   s.drawImage(edges, 0, 0);
   s.filter = "none";
   glassFissure(e, true);
+  drawShard(e, true);
   return { soft, edges };
 }

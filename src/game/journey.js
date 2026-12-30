@@ -55,7 +55,7 @@ function mountJourney() {
   const props = [
     null,
     null,
-    [636, 756, 74],
+    shardPose,
     [377.5, 527.5, (115 * 120) / 264],
     [1080, 611, 74],
     [929, 397, 208],
@@ -65,7 +65,7 @@ function mountJourney() {
   const sites = [
     null,
     null,
-    [636, 756, 125, 78],
+    null,
     [397, 531, 105, 76],
     [1080, 611, 100, 105],
     null,
@@ -130,6 +130,7 @@ function mountJourney() {
   /*FRAGMENTS*/
   /*OBSERVE*/
   /*MOTION*/
+  /*REFLECTION*/
   function align() {
     const prop = stage === 6 ? fragmentPose(mode) : props[stage];
     origin = roomFrame.point(prop);
@@ -141,14 +142,20 @@ function mountJourney() {
     update: (view) => {
       roomFrame = view;
       align();
+      if (stage === 2) {
+        hover = null;
+        clearTrail();
+        refraction = null;
+      }
       if (stage === 5) {
         tracker ??= createTracker();
         tracker.reset();
         if (phase !== "draw" && phase !== "closing") flightPoints = [];
       }
     },
+    pen: waterPen,
     release: (p) => {
-      if (phase === "observe") remember(now(), p);
+      if (stage !== 2 && phase === "observe") remember(now(), p);
     },
   });
   function cancelHold() {
@@ -234,8 +241,9 @@ function mountJourney() {
       b.classList.toggle("stored", !!(stored & (1 << j)));
     }
   }
-  function start(n) {
+  function start(n, elapsed = 2.4) {
     cancelAnimationFrame(frame);
+    explore.reset();
     phase = null;
     mode = 0;
     stage = n;
@@ -243,7 +251,8 @@ function mountJourney() {
     failures = 0;
     mirror = null;
     paired = null;
-    clock = 0;
+    clock = n === 2 ? elapsed : 0;
+    resetReflection();
     lastFail = -99;
     panel.dataset.stage = stage;
     panel.setAttribute("aria-label", titles[stage]);
@@ -317,6 +326,7 @@ function mountJourney() {
   });
   window.addEventListener("resize", resize);
   canvas.onpointerdown = (e) => {
+    if (stage === 2) return;
     if (
       e.button !== 0 ||
       id !== null ||
@@ -342,6 +352,7 @@ function mountJourney() {
     }
   };
   canvas.onpointermove = (e) => {
+    if (stage === 2) return waterHover(e);
     if (id !== null && id !== e.pointerId) return;
     const p = at(e);
     if (holdTimer !== null) {
@@ -445,7 +456,7 @@ function mountJourney() {
     const anchors = [
       null,
       null,
-      [0, 60, 120, 180],
+      [],
       [0, 240],
       [0, 120],
       [0],
@@ -479,10 +490,6 @@ function mountJourney() {
       light("hot", a * R, b * R, Math.min(6, R * 0.06), 0.9);
     }
     if (id === null) {
-      if (stage === 2) {
-        if (more) trace(0, 120, 0.44, f);
-        if (help) trace(120, 240, 0.36, f);
-      }
       if (stage === 3 && more) anchors.push(40, 120, 200);
       if (stage === 4 && more) trace(124, 236, 0.54, f);
       if (stage === 5 && more) anchors.push(60, 180);
@@ -511,7 +518,7 @@ function mountJourney() {
     const prompts = [
       "",
       "",
-      "沿着倒影，回到起点。",
+      "",
       "记住两座峰之间的低谷。",
       "沿着叶缘，回到叶尖。",
       "再越过一次交点。",
@@ -551,17 +558,18 @@ function mountJourney() {
         alpha,
       );
   }
-  const durations = [0, 0, 3.3, 2.9, 12.8, 4.1, 4.8, 7.6];
+  const durations = [0, 0, waveDuration, 2.9, 12.8, 4.1, 4.8, 7.6];
   // The repaired room rests briefly, then the next organ comes online without
   // asking the player to select a chapter.
-  const rests = [0, 0, 1.8, 1.5, 2.4, 2, 2.4, 0];
+  const rests = [0, 0, 3, 1.5, 2.4, 2, 2.4, 0];
   function tick() {
     if (!panel.open) return;
     const t = now(),
       age = t - since,
       dt = Math.min(0.12, t - previous);
     previous = t;
-    if (phase === "observe") clock += dt;
+    if (stage === 2) waterTime(dt);
+    else if (phase === "observe") clock += dt;
     g.fillStyle = "#000";
     g.fillRect(0, 0, w, h);
     g.save();
@@ -573,7 +581,8 @@ function mountJourney() {
     switch (phase) {
       case "observe":
         observe(t);
-        notice(t);
+        if (stage === 2) waterInk(t);
+        else notice(t);
         break;
       case "closing":
         aperture(1 - ease(age / (reduced() ? 0.1 : 0.57)), () => observe(t));
@@ -584,6 +593,11 @@ function mountJourney() {
         if (age >= (reduced() ? 0.11 : 0.56)) transition("observe");
         break;
       case "draw":
+        if (stage === 2) {
+          observe(t);
+          waterInk(t);
+          break;
+        }
         inner(t, age);
         // Between fragments, or when the memory extends past the enlarged
         // frame, the eye reopens by itself so the view can be readjusted.
@@ -595,20 +609,26 @@ function mountJourney() {
           transition("opening");
         break;
       case "snap":
-        snap(age);
-        if (age >= 1.36) transition("reveal");
+        if (stage === 2) {
+          observe(t);
+          waterSnap(age);
+        } else snap(age);
+        if (age >= (stage === 2 ? snapDuration : 1.36)) transition("reveal");
         break;
       case "reveal": {
         const end = durations[stage];
         const a = reduced() ? (age * end) / 1.5 : age;
-        aperture(ease(age / (reduced() ? 0.14 : 1.08)), () => reward(a));
+        if (stage === 2) {
+          restoreLight(clamp(a / end));
+          if (a >= end) refraction = null;
+        } else aperture(ease(age / (reduced() ? 0.14 : 1.08)), () => reward(a));
         if (a >= end) transition(stage === 7 ? "mirror" : "done");
         break;
       }
       case "done":
         if (stage !== 7) {
           reward(durations[stage] + age);
-          if (age >= rests[stage]) {
+          if (age >= rests[stage] && !explore.busy()) {
             g.restore();
             start(stage + 1);
             return;

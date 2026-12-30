@@ -58,6 +58,9 @@ function advanceSun(t) {
 /*REFRACTION*/
 /*ROUTE*/
 /*GLASS*/
+/*SHARD*/
+/*DEWDROP*/
+/*WATER*/
 /*EDGES*/
 /*MORSE*/
 
@@ -373,29 +376,9 @@ function drawFocus(t, age) {
     }
   }
 }
-// This is the next puzzle's small ripple on the floor, not the repair wave.
-function ripple(age) {
-  const [x, y] = screen([636, 790]);
-  const u = reduced() ? 0.34 : (age % 4.4) / 4.4;
-  g.save();
-  g.translate(x, y);
-  g.scale(view.s, view.s * 0.25);
-  g.lineWidth = 2.5;
-  g.shadowColor = "#c3e6e8";
-  g.shadowBlur = 4;
-  for (let i = 0; i < 3; i++) {
-    const f = u - i * 0.072;
-    if (f <= 0) continue;
-    g.strokeStyle = `rgba(238,244,239,${0.86 * (1 - ease(f)) * ease(f / 0.09)})`;
-    g.beginPath();
-    g.ellipse(0, 0, 200 * f, 162 * f, 0, 0.1 + i * 0.5, T - 0.3 + i * 0.5);
-    g.stroke();
-  }
-  g.restore();
-}
 // Absorb the stroke in drawing order, then carry its last glint from the
 // snapped vertex to the precise point where the finger or mouse lifted.
-function repair(age) {
+function repair(age, g, light, match, impact, screen, ink, showFacets) {
   const warp = reduced() ? 1 : ease(age / 0.77);
   const flow = ease((age - 0.77) / 0.53);
   const points = match.snap;
@@ -406,9 +389,9 @@ function repair(age) {
   else if (flow < 1) ink([moving, ...points.slice(i + 1)], 1 - 0.4 * flow);
   g.save();
   g.globalCompositeOperation = "lighter";
-  const reverse = distance(points[0], lamps[3]) < 1;
-  for (let j = 0; j < 4; j++) {
-    const [x, y] = screen(lamps[reverse ? 3 - j : j]);
+  const facets = showFacets ? showFacets(points) : [];
+  for (const [j, point] of facets.entries()) {
+    const [x, y] = screen(point);
     const v =
       (0.35 + 0.6 * ease((warp - j * 0.16) / 0.42)) *
       (1 - ease((flow - j / 3 + 0.12) / 0.2));
@@ -450,13 +433,17 @@ function tick() {
         break;
       case "snap":
         unfocusedRoom();
-        repair(age);
+        repair(age, g, light, match, impact, screen, ink, (points) =>
+          distance(points[0], lamps[3]) < 1 ? lamps.slice().reverse() : lamps,
+        );
         if (age >= snapDuration) enter("reveal");
         break;
       case "reveal":
         if (age < waveDuration) {
-          wave ??= createRefraction(scene, view, impact);
-          wave.draw(age / waveDuration, sunTime);
+          wave ??= createRefraction(g, scene.soft, scene.edges, view, impact);
+          const shown = wave.draw(age / waveDuration);
+          sunOnGlass(view, sunTime, false, (p) => 1 - shown(p));
+          sunOnGlass(view, sunTime, true, shown);
           const k = 1 - ease(age / 0.36);
           light("core", ...screen(impact), 8 + 16 * (1 - k), k);
         } else {
@@ -466,11 +453,15 @@ function tick() {
         break;
       case "edges": {
         restoredRoom();
-        ripple(age);
+        // Let the eye rest on the newly visible contours before the first drop.
+        g.save();
+        g.globalAlpha = ease(age / 1.2);
+        waterDetail(g, view, age + 2.4, scene.edges);
+        g.restore();
         if (age >= 9.5 && !camera.busy() && playerJourney) {
           g.restore();
           close();
-          playerJourney.start(2);
+          playerJourney.start(2, age + 2.4);
           return;
         }
         break;
