@@ -149,7 +149,7 @@ const locations = [
   null,
   [636, 756],
   [377, 527],
-  [1080, 611],
+  [630, 545],
   [929, 397],
   [1375, 432],
   [1146, 750],
@@ -193,11 +193,30 @@ const target = [
   null,
   [636, 756, 74],
   [377.5, 527.5, (115 * 120) / 264],
-  [1080, 611, 74],
+  [630, 545, 32],
   [929, 397, 208],
   [736.63, 290.22, 75.16],
   [1146, 750, 94],
 ];
+// The slanted leaf in the room is independent of the canonical fitShape(4) fixture.
+const leaf = [
+  [656, 531], [647, 528], [638, 528], [630, 530], [620, 537], [614, 544],
+  [610, 554], [604, 570], [613, 564], [627, 558], [642, 548], [653, 539],
+  [656, 531],
+];
+function leafInk(p, fromTip, reverse) {
+  const start = fromTip ? 7 : 0;
+  const points = leaf.slice(start, -1).concat(leaf.slice(0, start + 1));
+  if (reverse) points.reverse();
+  return points.map(([u, v]) => project(p, u, v));
+}
+async function wheelAtClue(p, n, deltaY) {
+  const [clientX, clientY] = project(p, ...locations[n]);
+  await p.dispatchEvent("#field", "wheel", { deltaY, clientX, clientY });
+}
+async function fieldZoom(p) {
+  return Number(await p.getAttribute("#field", "data-zoom"));
+}
 function ink(p, n, which = n) {
   const { width: w, height: h } = p.viewportSize();
   const [u, v, r] = target[n];
@@ -247,6 +266,87 @@ async function pixels(p) {
       black: black / count,
     };
   });
+}
+// Sample every pixel inside the small leaf, even in the portrait viewport.
+async function leafGreen(p) {
+  return p.locator("#field").evaluate((c, outline) => {
+    const ctx = c.getContext("2d"), s = Math.min(c.width / 1440, c.height / 900);
+    const path = new Path2D();
+    for (const [u, v] of outline)
+      path.lineTo(c.width / 2 + (u - 720) * s, c.height / 2 + (v - 450) * s);
+    const x0 = Math.floor(c.width / 2 - 116 * s), y0 = Math.floor(c.height / 2 + 78 * s),
+      w = Math.ceil(52 * s) + 1, h = Math.ceil(42 * s) + 1,
+      data = ctx.getImageData(x0, y0, w, h).data;
+    let green = 0, count = 0;
+    ctx.save();
+    ctx.resetTransform();
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        if (!ctx.isPointInPath(path, x0 + x + 0.5, y0 + y + 0.5)) continue;
+        const i = 4 * (y * w + x);
+        count++;
+        if (data[i + 1] > Math.max(data[i], data[i + 2]) + 8) green++;
+      }
+    ctx.restore();
+    return green / count;
+  }, leaf);
+}
+// Compare the same patches before and after the wave in room coordinates.
+async function leafScene(p) {
+  return p.locator("#field").evaluate((c) => {
+    const ctx = c.getContext("2d"), s = Math.min(c.width / 1440, c.height / 900);
+    function chroma(u, v, size) {
+      const w = Math.round(size * s),
+        x = Math.round(c.width / 2 + (u - 720) * s - w / 2),
+        y = Math.round(c.height / 2 + (v - 450) * s - w / 2),
+        data = ctx.getImageData(x, y, w, w).data;
+      let sum = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i], g = data[i + 1], b = data[i + 2];
+        sum += Math.max(r, g, b) - Math.min(r, g, b);
+      }
+      return sum / (w * w);
+    }
+    return {
+      near: chroma(606, 388, 32), // Amber light on the mechanical arm
+      far: chroma(1384, 170, 20), // Copper pipe at the right edge
+      flight: chroma(929, 397, 48), // Butterfly's arrival at the window
+    };
+  });
+}
+async function revealLeaf(p, reduced) {
+  // Relative to the first reveal frame. step() includes 32 ms of rendering.
+  let elapsed = 0;
+  async function at(ms, phase = "reveal") {
+    await step(p, ms - elapsed - 32, phase, 4);
+    elapsed = ms;
+  }
+  const duration = reduced ? 3000 : 7800;
+  if (!reduced) {
+    await wheelAtClue(p, 4, -200);
+    await at(240);
+    assert((await fieldZoom(p)) > 1, "wheel zooms during leaf reveal");
+    await p.keyboard.press("0");
+  }
+  // Reduced motion compresses the same reveal into three seconds.
+  await at(reduced ? 400 : 1050);
+  assert.equal(await fieldZoom(p), 1, "overview during reveal");
+  const blade = await leafGreen(p), wave = await leafScene(p);
+  assert(blade > 0.25, `green leaf behind the wave: ${blade}`);
+  assert(wave.near > 20 && wave.far < 1, JSON.stringify(wave));
+  if (!reduced) await frame(p, "leaf-wave");
+
+  await at(reduced ? 1400 : 3600);
+  const full = await leafScene(p), room = await pixels(p);
+  assert(room.color > 0.42 && full.far > 10, JSON.stringify({ full, room }));
+  assert(Math.abs(wave.near - full.near) < 3, JSON.stringify({ wave, full }));
+  if (!reduced) await frame(p, "leaf-color");
+
+  await at(duration - 150);
+  const held = await pixels(p), arrival = await leafScene(p);
+  assert(Math.abs(held.color - room.color) < 0.015, JSON.stringify({ room, held }));
+  assert(arrival.flight > full.flight + 1, JSON.stringify({ full, arrival }));
+  await at(duration + 90, "done");
 }
 // Sample the glass in room coordinates. Zoom is anchored at its centre.
 async function television(p, zoom = 1) {
@@ -502,7 +602,10 @@ async function play(p, n, touch = false) {
   assert(before.black < 0.97);
   assert.equal(await p.getAttribute("#journey", "data-found"), "false");
   await frame(p, (touch ? "narrow-" : "wide-") + n);
-  if (n === 4) assert(before.color < 0.001);
+  if (n === 4) {
+    assert(before.color < 0.001);
+    assert.equal(await leafGreen(p), 0, "the leaf starts gray");
+  }
   if (n === 3) await settleTelevision(p, touch);
   assert.equal(await p.locator("#jEye").count(), 0);
   assert.equal(await p.locator("#jNext").count(), 0);
@@ -513,7 +616,7 @@ async function play(p, n, touch = false) {
   await step(p, 900, "observe", n);
   assert.equal(await p.getAttribute("#journey", "data-found"), "false");
   assert.equal(await p.getAttribute("#journey", "data-stored"), "0");
-  const direct = n === 2 || n === 3;
+  const direct = n === 2 || n === 3 || n === 4;
   if (direct) {
     // A tap on the clue or a circle over it returns to the room without a hint.
     const clue = project(p, ...locations[n]);
@@ -528,26 +631,42 @@ async function play(p, n, touch = false) {
     assert.equal(await p.textContent("#jWhisper"), "");
     await step(p, 5000, "observe", n);
     assert.equal(await p.textContent("#jWhisper"), "");
-    await stroke(p, ink(p, n), touch, n);
+    let points = n === 4 ? leafInk(p, touch, touch) : ink(p, n);
+    if (n === 4 && !touch) {
+      await wheelAtClue(p, n, -500);
+      await step(p, 80, "observe", n);
+      const zoom = await fieldZoom(p), [cx, cy] = clue;
+      assert(zoom > 2, "magnify the small leaf before tracing");
+      points = points.map(([x, y]) => [cx + (x - cx) * zoom, cy + (y - cy) * zoom]);
+    }
+    await stroke(p, points, touch, n);
     await step(p, 0, "snap", n);
+    if (n === 4 && !touch) {
+      assert((await fieldZoom(p)) > 2, "release keeps the close-up");
+      await wheelAtClue(p, n, 500);
+    }
     await step(p, 1360, "snap", n);
-    await step(p, 100, "reveal", n);
-    await step(p, touch ? 1300 : 3350, "reveal", n);
-    await step(p, 250, "done", n);
+    if (n === 4 && !touch)
+      assert.equal(await fieldZoom(p), 1, "wheel pulls back during snap");
   } else {
     await memoryTrial(p, n, touch);
     await stroke(p, ink(p, n), touch);
     await step(p, 450, "snap", n);
-    await step(p, 1000, "reveal", n);
   }
-  if (n === 4 && !touch) {
-    await step(p, 2450, "reveal", n);
-    const mid = await pixels(p);
-    assert(mid.green > 0.001 && mid.color < 0.12);
-    await frame(p, "veins");
-    await step(p, 4000, "reveal", n);
-    await frame(p, "rust");
-    await step(p, 5400, "reveal", n);
+  // The leaf already tested pulling back in snap. Reverse the order elsewhere.
+  const zoomInSnap = !touch && n !== 4;
+  if (zoomInSnap) await wheelAtClue(p, n, -200);
+  await step(p, direct ? 100 : 1000, "reveal", n);
+  if (zoomInSnap) {
+    assert((await fieldZoom(p)) > 1, `zoom carries through snap at stage ${n}`);
+    await wheelAtClue(p, n, 200);
+    await p.clock.runFor(32);
+    assert.equal(await fieldZoom(p), 1, `wheel pulls back during reveal at stage ${n}`);
+  }
+  if (n === 4) await revealLeaf(p, touch);
+  else if (direct) {
+    await step(p, touch ? 1300 : 3350, "reveal", n);
+    await step(p, 250, "done", n);
   }
   if (n === 5 && !touch) {
     await step(p, 1350, "reveal", n);
@@ -567,8 +686,13 @@ async function play(p, n, touch = false) {
       assert.equal(await p.textContent("#jWhisper"), "行动系统 · 离线");
     if (!touch) await frame(p, "done-" + n);
     // No manual chapter selection: the repair leads directly to the next stage.
-    if (direct) await step(p, n === 3 ? 1250 : 2750, "done", n);
-    await until(p, "observe", n + 1, direct ? 500 : 5000);
+    if (n === 4) {
+      await step(p, 2150, "done", n);
+      await step(p, 220, "observe", 5);
+    } else {
+      if (direct) await step(p, 2750, "done", n);
+      await until(p, "observe", n + 1, direct ? 500 : 5000);
+    }
     assert.equal(await p.locator("#jNext").count(), 0);
     return;
   }
@@ -831,6 +955,17 @@ async function verify(b) {
       assert(samples >= 1 && samples < 10, `fresh exposure: ${samples}`);
       await stroke(p, ink(p, 3).reverse(), false, 3);
       await step(p, 0, "snap", 3);
+      // The chapter change restores the overview. Draw immediately from the tip.
+      await until(p, "observe", 4);
+      await stroke(p, leafInk(p, true, false), false, 4);
+      await step(p, 0, "snap", 4);
+    }
+    if (n === 4) {
+      // Reverse from the stem with no clue tap, completing both directions at each end.
+      await p.keyboard.press("0");
+      await step(p, 100, "observe", 4);
+      await stroke(p, leafInk(p, false, true), false, 4);
+      await step(p, 0, "snap", 4);
     }
     await p.close();
   }

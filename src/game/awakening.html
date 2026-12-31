@@ -22,7 +22,7 @@ const nodes=Array.from({length:8},(_,i)=>i*T/8-PI/2);
 /*LIGHT_FX*/
 /*MECHANICAL_IRIS*/
 const camera=roomCamera(pad,{
-  enabled:()=>dlg.open && dlg.dataset.phase==='open',
+  enabled:()=>dlg.open && phase==='iris',
   update:view=>{
     pad.roomPose=view;
 

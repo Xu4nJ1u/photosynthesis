@@ -1,16 +1,12 @@
-// A phase front in the visible portion of the room. Sample the original
-// images, never the preceding animation frame, so the wave leaves no drift.
-function createRefraction(g, beforeLayer, afterLayer, view, release) {
-  const [left, top, width, height] = view.frame;
-  const [px, py] = view.point(release);
-  const density = Math.min(g.getTransform().a, 1600 / width);
-  const w = Math.round(width * density),
-    h = Math.round(height * density);
-  const scale = w / width;
-  const x0 = (px - left) * scale - 0.5,
-    y0 = (py - top) * scale - 0.5;
+// Propagate in the full room, not in a snapshot of the visible crop. Camera
+// changes reproject the same wave without resetting or resampling its history.
+function createRefraction(g, beforeLayer, afterLayer, release) {
+  const w = beforeLayer.width,
+    h = beforeLayer.height;
+  const x0 = release[0] - 0.5,
+    y0 = release[1] - 0.5;
   const far = hypot(Math.max(x0, w - 1 - x0), Math.max(y0, h - 1 - y0));
-  const pitch = Math.max(16, Math.min(52, width * 0.046)) * scale;
+  const pitch = 52;
   const buffer = document.createElement("canvas");
   buffer.width = w;
   buffer.height = h;
@@ -19,14 +15,7 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
     willReadFrequently: true,
   });
   function sample(layer) {
-    const [x, y, rw, rh] = view.rect;
-    ctx.drawImage(
-      layer,
-      (x - left) * scale,
-      (y - top) * scale,
-      rw * scale,
-      rh * scale,
-    );
+    ctx.drawImage(layer, 0, 0);
     return ctx.getImageData(0, 0, w, h).data;
   }
   const before = sample(beforeLayer),
@@ -69,7 +58,7 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
       (img[j] + fx * (img[j + 4] - img[j])) * fy
     );
   }
-  function draw(progress, paintFront) {
+  function draw(progress, view, paintFront) {
     const still = reduced();
     const front = (far + 3 * pitch) * progress * (1.32 - 0.32 * progress);
     const power = still
@@ -77,7 +66,7 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
       : ease(front / pitch) *
         ease((1 - progress) / 0.21) *
         (1 - 0.49 * progress);
-    const amplitude = Math.min(6, width * 0.0058) * scale * power;
+    const amplitude = (6 * power) / Math.max(1, view.s);
     const inner = front - 3 * pitch,
       outer = front + pitch;
     out.set(before);
@@ -124,21 +113,17 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
       }
     }
     ctx.putImageData(frame, 0, 0);
-    g.drawImage(buffer, left, top, width, height);
+    g.drawImage(buffer, ...view.rect);
     if (paintFront) {
-      const roomScale = scale * view.s;
       paintFront({
         center: release,
-        radius: Math.max(0, front - 0.55 * pitch) / roomScale,
-        width: (1.12 * pitch) / roomScale,
+        crest: front,
+        radius: Math.max(0, front - 0.55 * pitch),
+        width: 1.12 * pitch,
       });
     }
     // Dynamic details can follow the same front without freezing their clock.
-    return (p) =>
-      ease(
-        ((front - distance(view.point(p), [px, py]) * scale) / pitch + 0.55) /
-          1.12,
-      );
+    return (p) => ease(((front - distance(p, release)) / pitch + 0.55) / 1.12);
   }
   return { draw };
 }

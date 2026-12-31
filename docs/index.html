@@ -114,6 +114,7 @@ function roomCamera(canvas, { enabled, update, release, pen, cursor }) {
   }
   function apply(pose) {
     view = roomView(w, h, pose);
+    canvas.dataset.zoom = String(view.zoom);
     display();
     update(view);
   }
@@ -1284,7 +1285,7 @@ function blades(open) {
 }
 
 const camera=roomCamera(pad,{
-  enabled:()=>dlg.open && dlg.dataset.phase==='open',
+  enabled:()=>dlg.open && phase==='iris',
   update:view=>{
     pad.roomPose=view;
 
@@ -1450,6 +1451,7 @@ if(standalone)init();
   }
   #journey[data-stage="2"] #field,
   #journey[data-stage="3"] #field,
+  #journey[data-stage="4"] #field,
   #journey[data-phase="draw"] #field {
     cursor: none;
   }
@@ -1766,19 +1768,15 @@ function line(list, warp, alpha) {
   g.restore();
 }
 
-// A phase front in the visible portion of the room. Sample the original
-// images, never the preceding animation frame, so the wave leaves no drift.
-function createRefraction(g, beforeLayer, afterLayer, view, release) {
-  const [left, top, width, height] = view.frame;
-  const [px, py] = view.point(release);
-  const density = Math.min(g.getTransform().a, 1600 / width);
-  const w = Math.round(width * density),
-    h = Math.round(height * density);
-  const scale = w / width;
-  const x0 = (px - left) * scale - 0.5,
-    y0 = (py - top) * scale - 0.5;
+// Propagate in the full room, not in a snapshot of the visible crop. Camera
+// changes reproject the same wave without resetting or resampling its history.
+function createRefraction(g, beforeLayer, afterLayer, release) {
+  const w = beforeLayer.width,
+    h = beforeLayer.height;
+  const x0 = release[0] - 0.5,
+    y0 = release[1] - 0.5;
   const far = hypot(Math.max(x0, w - 1 - x0), Math.max(y0, h - 1 - y0));
-  const pitch = Math.max(16, Math.min(52, width * 0.046)) * scale;
+  const pitch = 52;
   const buffer = document.createElement("canvas");
   buffer.width = w;
   buffer.height = h;
@@ -1787,14 +1785,7 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
     willReadFrequently: true,
   });
   function sample(layer) {
-    const [x, y, rw, rh] = view.rect;
-    ctx.drawImage(
-      layer,
-      (x - left) * scale,
-      (y - top) * scale,
-      rw * scale,
-      rh * scale,
-    );
+    ctx.drawImage(layer, 0, 0);
     return ctx.getImageData(0, 0, w, h).data;
   }
   const before = sample(beforeLayer),
@@ -1837,7 +1828,7 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
       (img[j] + fx * (img[j + 4] - img[j])) * fy
     );
   }
-  function draw(progress, paintFront) {
+  function draw(progress, view, paintFront) {
     const still = reduced();
     const front = (far + 3 * pitch) * progress * (1.32 - 0.32 * progress);
     const power = still
@@ -1845,7 +1836,7 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
       : ease(front / pitch) *
         ease((1 - progress) / 0.21) *
         (1 - 0.49 * progress);
-    const amplitude = Math.min(6, width * 0.0058) * scale * power;
+    const amplitude = (6 * power) / Math.max(1, view.s);
     const inner = front - 3 * pitch,
       outer = front + pitch;
     out.set(before);
@@ -1892,21 +1883,17 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
       }
     }
     ctx.putImageData(frame, 0, 0);
-    g.drawImage(buffer, left, top, width, height);
+    g.drawImage(buffer, ...view.rect);
     if (paintFront) {
-      const roomScale = scale * view.s;
       paintFront({
         center: release,
-        radius: Math.max(0, front - 0.55 * pitch) / roomScale,
-        width: (1.12 * pitch) / roomScale,
+        crest: front,
+        radius: Math.max(0, front - 0.55 * pitch),
+        width: 1.12 * pitch,
       });
     }
     // Dynamic details can follow the same front without freezing their clock.
-    return (p) =>
-      ease(
-        ((front - distance(view.point(p), [px, py]) * scale) / pitch + 0.55) /
-          1.12,
-      );
+    return (p) => ease(((front - distance(p, release)) / pitch + 0.55) / 1.12);
   }
   return { draw };
 }
@@ -2512,87 +2499,276 @@ function drawShard(ctx, edges) {
   ctx.restore();
 }
 
-// Window creeper. All paths are in room pixels; the last blade flexes about its petiole.
+// One leaf throughout the story. In room coordinates the petiole is (656,531)
+// and the tip sheds its drop at x=604. Both the renderer and the pen use this rim.
+const dewPose = [630, 550, 32];
+const dewRim = (() => {
+  const points = [[0, 0]];
+  function curve(b, c, d) {
+    const a = points.at(-1);
+    for (let i = 1; i <= 24; i++) {
+      const t = i / 24,
+        u = 1 - t;
+      points.push(
+        [0, 1].map(
+          (k) =>
+            u ** 3 * a[k] +
+            3 * u * u * t * b[k] +
+            3 * u * t * t * c[k] +
+            t ** 3 * d[k],
+        ),
+      );
+    }
+  }
+  curve([-8, -7], [-26, -4], [-36, 6]);
+  curve([-47, 16], [-45, 27], [-52, 38]);
+  curve([-45, 31], [-37, 30], [-29, 26]);
+  curve([-21, 22], [-17, 19], [-14, 16]);
+  curve([-7, 12], [1, 9], [0, 0]);
+  return points;
+})();
+function dewFlex(age) {
+  const t = reduced() ? 3.65 : age;
+  const flight = Math.max(0, t - 4.12);
+  const load = 3 * ease(t / 4.12) + 1.5 * ease((t - 3.52) / 0.6);
+  return (
+    load * cos(25 * flight) * Math.exp(-9 * flight) * (1 - ease(flight / 0.58))
+  );
+}
 const drawDew = (() => {
   const stem = new Path2D(
-    "M685 410 C687 450 666 460 666 490 C666 510 668 521 656 531 " +
-      "C669 522 668 508 668 490 C668 461 690 448 687 410 Z",
+    "M685.6 394 C685.4 404 685.65 413 685.55 417 C685.2 444 666 462 666 490 C666 510 668 521 656 531 C669 522 668 508 668 490 C668 463 687.6 445 687.05 417 Q686.95 404 686.6 394Z",
   );
   const shoots = new Path2D(
-    "M686 413 C688 451 667 460 667 490 Q669 522 656 531 " +
-      "M682 442 Q679 449 671 450 M675 460 Q672 469 681 474 " +
-      "M667 490 Q664 492 656 491 M667 511 Q669 520 677 522",
+    "M686.36 394 Q686.5 405 686.35 417 C686 444 667 462 667 490 Q669 522 656 531 M681.44 441 Q678 448 671 450 M673.7 460 Q672 469 681 474 M666.35 511 Q669 520 677 522",
   );
-  const blade = new Path2D(
-    "M0 0 C-8 -7 -26 -4 -36 6 C-47 16 -45 27 -52 38 " +
-      "C-45 31 -37 30 -29 26 Q-17 20 -14 16 C-7 12 1 9 0 0 Z",
-  );
+  const blade = new Path2D();
+  for (const p of dewRim) blade.lineTo(...p);
+  blade.closePath();
   const fold = new Path2D("M0 0 C-22 5 -41 15 -52 38 Q-35 16 -15 12 Q-4 9 0 0");
   const midrib = new Path2D("M0 0 C-22 5 -41 15 -52 38");
   const veins = new Path2D(
-    "M-10 3 Q-17 1 -24 2 M-20 7 Q-27 6 -34 8 M-32 14 Q-38 14 -42 18 " +
-      "M-13 4 Q-15 10 -20 15 M-24 9 Q-26 16 -32 21 M-35 17 Q-36 22 -40 26",
+    "M-10 3 Q-17 1 -24 2 M-20 7 Q-27 6 -34 8 M-32 14 Q-38 14 -42 18 M-13 4 Q-15 10 -20 15 M-24 9 Q-26 16 -32 21 M-35 17 Q-36 22 -40 26",
   );
   const rim = new Path2D("M-2 -1 C-12 -7 -27 -3 -36 6 Q-43 12 -45 21");
+  const threads = new Path2D(
+    "M-6 2 Q-12 1 -14 -2 M-16 5 L-22 4 -27 1 M-27 10 Q-30 8 -38 10 M-35 18 L-42 21 -45 25 M-8 2 Q-9 8 -14 14 M-19 6 Q-20 12 -27 19 M-29 12 Q-30 16 -38 25 M-40 21 L-42 28",
+  );
+  const specks = new Path2D();
+  for (let i = 1; i < 245; i++)
+    specks.rect(
+      -52 * abs(sin(i * 4.37)),
+      -5 + 44 * abs(sin(i * 17.63)),
+      0.21 + 0.31 * abs(cos(i)),
+      0.32,
+    );
 
-  return function drawDew(g, age, tone) {
+  // A small train of dust crosses the window from right to left. Two short,
+  // tapering catches of light ride the same current, behind the leaves.
+  function breeze(g, phase, power) {
+    if (power <= 0 || reduced()) return;
+    g.save();
+    g.globalCompositeOperation = "lighter";
+    const track = (u, lane) => [
+      897 - 410 * u,
+      450 + lane + 50 * u + 12 * sin(8 * u + lane * 0.045) + 7 * sin(13 * u),
+    ];
+    for (let i = 0; i < 2; i++) {
+      const u = (phase - 0.29 * i) / 2.65;
+      if (u <= 0 || u >= 1) continue;
+      const lane = i ? 26 : -7;
+      const [x] = track(u, lane),
+        len = i ? 56 : 86;
+      const glimmer = g.createLinearGradient(x, 0, x + len, 0);
+      glimmer.addColorStop(0, "#ffffff00");
+      glimmer.addColorStop(0.21, "#ffffff66");
+      glimmer.addColorStop(0.57, "#ffffff24");
+      glimmer.addColorStop(1, "#ffffff00");
+      g.globalAlpha = power * sin(PI * u) ** 2 * (i ? 0.62 : 0.85);
+      g.strokeStyle = glimmer;
+      g.lineWidth = i ? 0.7 : 1.05;
+      g.beginPath();
+      for (let j = 0; j <= 24; j++)
+        g.lineTo(...track(u - (j * len) / (24 * 410), lane));
+      g.stroke();
+    }
+    for (let i = 0; i < 24; i++) {
+      const u = (phase - 0.52 * (1 + sin(19 * i))) / (2.1 + 0.46 * cos(3 * i));
+      if (u <= 0 || u >= 1) continue;
+      const [x, y] = track(u, 47 * sin(51 * i) + 15 * cos(5 * i));
+      g.globalAlpha =
+        power * sin(PI * u) ** 2 * (0.43 + 0.24 * cos(i * 17 + u * 7));
+      g.fillStyle = "#fff";
+      g.beginPath();
+      g.ellipse(
+        x,
+        y,
+        1.1 + 0.72 * sin(i * 2),
+        0.51 + 0.27 * cos(i * 3),
+        -0.25 + 0.42 * sin(6 * u),
+        0,
+        T,
+      );
+      g.fill();
+    }
+    g.restore();
+  }
+
+  return function drawDew(
+    g,
+    age,
+    tone,
+    { wind = 0, time = 0, foliage = 0, front = null } = {},
+  ) {
     const t = reduced() ? 3.65 : age;
-    const release = 4.12,
-      flight = Math.max(0, t - release);
-    const growth = ease(t / release),
+    const flight = Math.max(0, t - 4.12),
+      growth = ease(t / 4.12),
       pull = ease((t - 3.52) / 0.6);
-    const load = 3 * growth + 1.5 * pull;
-    const bend =
-      load *
-      cos(25 * flight) *
-      Math.exp(-9 * flight) *
-      (1 - ease(flight / 0.58));
-    const gray = (edge, value, alpha = 1) => {
-      const k = Math.round(edge + (value - edge) * tone);
-      return `rgba(${k},${k},${k},${alpha})`;
+    const bend = dewFlex(t);
+    const phase = time % 5.6;
+    const drift = wind;
+    // The gust reaches the stem just after the first motes. A delayed,
+    // smaller return swings the blade back without resizing its silhouette.
+    const gust = (delay) => {
+      if (reduced()) return 0;
+      const t = phase - delay;
+      return (
+        drift *
+        (ease((t - 0.66) / 1.14) * (1 - ease((t - 1.92) / 1.62)) -
+          0.12 * ease((t - 2.97) / 0.72) * (1 - ease((t - 3.7) / 1.05)))
+      );
     };
-    function line(path, color, width) {
-      g.strokeStyle = color;
+    const sway = 2 * gust(0.16) - 1;
+    const light = wind * (reduced() ? 0.86 : 0.76 - 0.24 * sway);
+    const color = (edge, gray, rgb, level = foliage, alpha = 1) => {
+      const value = edge + (gray - edge) * tone;
+      return `rgba(${rgb.map((v) => Math.round(value + (v - value) * level)).join(",")},${alpha})`;
+    };
+    // The stem and leaves share a palette; only the backlit edges are lighter.
+    const shadeGreen = [49, 93, 36],
+      bladeGreen = [88, 150, 55];
+    const sunGreen = [148, 200, 75],
+      veinGreen = [195, 233, 112];
+    const gray = (edge, value, alpha = 1) =>
+      color(edge, value, [0, 0, 0], 0, alpha);
+    function line(path, paint, width) {
+      g.strokeStyle = paint;
       g.lineWidth = width;
       g.stroke(path);
     }
-    function leaf(x, y, sx, sy, angle, flex = 0) {
+    function leaf(x, y, sx, sy, angle, main = false) {
       g.save();
       g.translate(x, y);
       g.rotate(angle);
-      g.transform(sx, -flex / 52, 0, sy, 0, 0);
+      g.transform(sx, main ? -bend / 52 : 0, 0, sy, 0, 0);
+      const sun = main ? light : 0;
       const shade = g.createLinearGradient(-26, -5, -17, 28);
-      shade.addColorStop(0, gray(3, 105));
-      shade.addColorStop(0.46, gray(0, 51));
-      shade.addColorStop(1, gray(0, 25));
+      shade.addColorStop(0, color(3, 105 + 110 * sun, sunGreen));
+      shade.addColorStop(0.46, color(0, 51 + 83 * sun, bladeGreen));
+      shade.addColorStop(1, color(0, 25 + 39 * sun, shadeGreen));
       g.fillStyle = shade;
       g.fill(blade);
-      g.fillStyle = gray(8, 23, 0.58);
+      g.fillStyle = color(8, 23, [33, 77, 39], foliage, 0.58);
       g.fill(fold);
-      line(blade, gray(143, 43), 1.25);
-      line(veins, gray(85, 151, 0.46), 0.8);
-      line(midrib, gray(166, 143, 0.82), 1.05);
-      line(rim, gray(203, 184, 0.85), 1.1);
+      line(blade, color(143, 43 + 155 * sun, shadeGreen), 1.25);
+      line(veins, color(85, 151 + 85 * sun, veinGreen, foliage, 0.46), 0.8);
+      line(midrib, color(166, 143 + 94 * sun, veinGreen, foliage, 0.82), 1.05);
+      line(rim, color(203, 184 + 70 * sun, veinGreen, foliage, 0.85), 1.1);
+      if (main) {
+        g.clip(blade);
+        if (foliage) {
+          line(threads, "#d2e98698", 0.47);
+          line(blade, "#ddf58796", 1.35);
+        }
+        if (sun > 0) {
+          line(threads, `rgba(255,255,255,${sun * 0.46})`, 0.43);
+          const sweep = -6 - 42 * (0.5 + 0.5 * sway);
+          const sheen = g.createLinearGradient(sweep - 12, 0, sweep + 12, 0);
+          sheen.addColorStop(0, "#ffffff00");
+          sheen.addColorStop(0.52, `rgba(255,255,255,${sun * 0.28})`);
+          sheen.addColorStop(1, "#ffffff00");
+          g.fillStyle = sheen;
+          g.fill(blade);
+          line(blade, sheen, 3);
+        }
+        g.fillStyle = "#16161635";
+        g.fill(specks);
+      }
       g.restore();
     }
-
     g.save();
     g.lineCap = g.lineJoin = "round";
-    g.fillStyle = gray(48, 48);
-    g.fill(stem);
-    line(shoots, gray(173, 151), 1.15);
-    leaf(671, 450, 0.45, 0.36, 0.37);
-    leaf(681, 474, -0.48, 0.54, 0.14);
-    leaf(656, 491, 0.67, 0.53, 0.19);
-    leaf(677, 522, -0.46, 0.62, 0.32);
-    leaf(656, 531, 1, 1, 0, bend);
+    breeze(g, phase, drift);
+    // Overlap the last 23 pixels of the photographed vine. Its narrow amber
+    // edge at (686,416) becomes a shaded green stem below the window.
+    function stemTint(edge, mono, leafColor, original) {
+      const paint = g.createLinearGradient(0, 394, 0, 470);
+      paint.addColorStop(0, color(edge, mono, original, foliage, 0));
+      paint.addColorStop(0.2, color(edge, mono, original, foliage, 0.48));
+      paint.addColorStop(0.29, color(edge, mono, original));
+      paint.addColorStop(
+        0.57,
+        color(
+          edge,
+          mono * 0.89,
+          original.map((v, i) => 0.55 * v + 0.45 * leafColor[i]),
+        ),
+      );
+      paint.addColorStop(1, color(edge, edge === 48 ? 43 : 121, leafColor));
+      return paint;
+    }
+    function drawVine() {
+      const stemShadow = stemTint(48, 136, shadeGreen, [142, 134, 96]);
+      const stemLight = stemTint(173, 172, sunGreen, [170, 164, 124]);
+      g.fillStyle = stemShadow;
+      g.fill(stem);
+      line(shoots, stemLight, 1.1);
+      // Fixed-length petiole, attached to the same node in every chapter.
+      const theta = 0.47 + 0.29 * gust(0.05);
+      const jointX = 667 - 26 * cos(theta),
+        jointY = 490 + 26 * sin(theta);
+      const petiole = new Path2D();
+      petiole.moveTo(667, 490);
+      petiole.quadraticCurveTo(654, 489 + 5 * gust(0), jointX, jointY);
+      line(petiole, stemShadow, 2.15);
+      line(petiole, stemLight, 0.9);
+      leaf(671, 450, 0.45, 0.36, 0.37 - 0.18 * gust(0.03));
+      leaf(681, 474, -0.48, 0.54, 0.14 + 0.24 * gust(-0.09));
+      leaf(677, 522, -0.46, 0.62, 0.32 + 0.16 * gust(0.23));
+      leaf(656, 531, 1, 1, 0, true);
+      g.save();
+      const overlap = clamp(gust(0.16));
+      if (overlap) {
+        g.shadowColor = `rgba(0,0,0,${0.42 * overlap})`;
+        g.shadowBlur = 3 * g.getTransform().a;
+        g.shadowOffsetY = 2 * g.getTransform().a;
+      }
+      leaf(jointX, jointY, 0.67, 0.53, 0.19 - 1.13 * gust(0.16));
+      g.restore();
+    }
+    // The animated plant is drawn in room coordinates, clipped by the same
+    // travelling front as the photo. Neither the stem nor the tips lead it.
+    if (front) {
+      for (const inside of [false, true]) {
+        g.save();
+        g.beginPath();
+        if (!inside) g.rect(0, 0, 1440, 900);
+        const [x, y] = front.center;
+        g.moveTo(x + front.crest, y);
+        g.arc(x, y, front.crest, 0, T);
+        g.clip("evenodd");
+        foliage = inside ? 1 : 0;
+        drawVine();
+        g.restore();
+      }
+    } else drawVine();
 
-    // The tip stays on x=604. Freeze its loaded height at separation, not during recoil.
+    // Preserve the original trajectory and droplet size across chapters.
     const radius = 1.15 + 4.25 * Math.sqrt(growth);
     const stretch = pull * (1 - ease(flight / 0.09));
     const top = 1 + 1.08 * stretch;
-    const startY = 569 + load + radius * (1 + 1.08 * pull);
-    const u = flight / (4.7 - release);
+    const startY = 569 + 3 * growth + 1.5 * pull + radius * (1 + 1.08 * pull);
+    const u = flight / (4.7 - 4.12);
     const y = startY + (804 - startY) * u * u;
     g.translate(604, y);
     g.scale(radius * (1 - 0.11 * stretch), radius);
@@ -2611,7 +2787,6 @@ const drawDew = (() => {
     g.lineWidth = 0.95 / radius;
     g.strokeStyle = gray(241, 221);
     g.stroke();
-    // The high window and its inverted reflection in the lower meniscus.
     g.fillStyle = "#fff";
     g.beginPath();
     g.ellipse(0.38, -0.39, 0.18, 0.29, -0.56, 0, T);
@@ -2704,7 +2879,7 @@ function makeWaterField() {
   return { bend };
 }
 let waterField;
-function waterDetail(g, view, time, layer, tone = 0) {
+function waterDetail(g, view, time, layer, tone = 0, leaf) {
   const age = reduced() ? 3.65 : time % dropPeriod;
   g.save();
   g.translate(view.x, view.y);
@@ -2752,7 +2927,7 @@ function waterDetail(g, view, time, layer, tone = 0) {
     }
     g.restore();
   }
-  drawDew(g, age, tone);
+  drawDew(g, age, tone, leaf);
   g.restore();
 }
 
@@ -3086,6 +3261,7 @@ function roomCamera(canvas, { enabled, update, release, pen, cursor }) {
   }
   function apply(pose) {
     view = roomView(w, h, pose);
+    canvas.dataset.zoom = String(view.zoom);
     display();
     update(view);
   }
@@ -3256,7 +3432,7 @@ function roomCursor(active, emit, clearTrail) {
 }
 const camera = roomCamera(pad, {
   cursor: roomCursor(() => true, emit, clearTrail),
-  enabled: () => dlg.open && (phase === "observe" || phase === "edges"),
+  enabled: () => dlg.open && phase !== "draw",
   update: (next) => {
     view = next;
     clearTrail();
@@ -3609,8 +3785,8 @@ function tick() {
         break;
       case "reveal":
         if (age < waveDuration) {
-          wave ??= createRefraction(g, scene.soft, scene.edges, view, impact);
-          const shown = wave.draw(age / waveDuration);
+          wave ??= createRefraction(g, scene.soft, scene.edges, impact);
+          const shown = wave.draw(age / waveDuration, view);
           sunOnGlass(view, sunTime, false, (p) => 1 - shown(p));
           sunOnGlass(view, sunTime, true, shown);
           const k = 1 - ease(age / 0.36);
@@ -3673,6 +3849,7 @@ function mountJourney() {
     phase,
     since,
     clock = 0,
+    leafTime = 0,
     frameTime = 0,
     vision,
     mirror;
@@ -3690,7 +3867,7 @@ function mountJourney() {
     modeAt,
     foundAt,
     endingAt;
-  // Only chapters 4–7 still require discovery before drawing an afterimage.
+  // Only chapters 5–7 still require discovery before drawing an afterimage.
   const ready = () => (stage === 6 ? stored === 7 : foundAt !== null);
   const attention = () =>
     foundAt === null ? 0 : reduced() ? 1 : ease((now() - foundAt) / 0.65);
@@ -3701,7 +3878,7 @@ function mountJourney() {
     null,
     shardPose,
     [377.5, 527.5, (115 * 120) / 264],
-    [1080, 611, 74],
+    dewPose,
     [929, 397, 208],
     null,
     [1146, 750, 94],
@@ -3711,7 +3888,7 @@ function mountJourney() {
     null,
     null,
     null,
-    [1080, 611, 100, 105],
+    null,
     null,
     null,
     [1146, 705, 130, 170],
@@ -4145,10 +4322,11 @@ function intersectsCenter(pts) {
   return false;
 }
 // Arc-length alignment tolerates speed changes and arbitrary starts on closed figures.
-function fitShape(n, path) {
+function fitShape(n, path, reference = shape(n)) {
   if (path.length < 3) return null;
+  const naturalLeaf = n === 4 && reference !== shape(4);
   const raw = evenPath(path),
-    ref = evenPath(shape(n));
+    ref = evenPath(reference);
   if (!raw) return null;
   const loop = ![3, 6].includes(n),
     input = raw.points,
@@ -4168,7 +4346,9 @@ function fitShape(n, path) {
   const p = input.map(([a, b]) => [(a - x) / k + u, (b - y) / k + v]);
   const ratio = rx / ry;
   if (n === 2 && (ratio < 0.94 || ratio > 2.2)) return null;
-  if (n === 4 && (ratio < 0.32 || ratio > 0.82)) return null;
+  if (naturalLeaf) {
+    if (ratio < 0.19 || ratio > 0.69 || hypot(x - u, y - v) > 0.43) return null;
+  } else if (n === 4 && (ratio < 0.32 || ratio > 0.82)) return null;
   if (n === 5 && (ratio < 1.21 || !intersectsCenter(p))) return null;
   if (n === 7 && (ratio < 0.85 || ratio > 2.18 || intersectsCenter(p)))
     return null;
@@ -4214,7 +4394,8 @@ function fitShape(n, path) {
         }, 0),
       ) /
       (8 * rx * ry);
-    if (n === 2 ? area > 0.683 : area < 0.59) return null;
+    if (n === 2 ? area > 0.683 : area < (naturalLeaf ? 0.42 : 0.59))
+      return null;
   }
   let error = Infinity,
     snap;
@@ -4235,9 +4416,29 @@ function fitShape(n, path) {
         snap = input.map((_, i) => candidate(i));
       }
     }
-  if (Math.sqrt(error / 129) > [0, 0, 0.212, 0.26, 0.218, 0.26, 0.265, 0.29][n])
-    return null;
+  const tolerance = naturalLeaf
+    ? 0.25
+    : [0, 0, 0.212, 0.26, 0.218, 0.26, 0.265, 0.29][n];
+  if (Math.sqrt(error / 129) > tolerance) return null;
   return { out: input, snap };
+}
+
+// Align the actual oblique blade with its stem-to-tip axis for scoring. The
+// foreground leaf is never part of the reference. Rotate the snap back to the
+// room so a stroke starting on either flank stays under the player's hand.
+function fitDewLeaf(path, bend) {
+  const [x, y, r] = dewPose;
+  const edge = dewRim.map(([a, b]) => [
+    (656 + a - x) / r,
+    (531 + b - (a * bend) / 52 - y) / r,
+  ]);
+  const length = hypot(52, 38 + bend),
+    c = (38 + bend) / length,
+    s = -52 / length;
+  const upright = ([a, b]) => [c * a - s * b, s * a + c * b];
+  const restore = ([a, b]) => [c * a + s * b, -s * a + c * b];
+  const fit = fitShape(4, path.map(upright), edge.map(upright));
+  return fit && { out: fit.out.map(restore), snap: fit.snap.map(restore) };
 }
 
   function createVision(image) {
@@ -4290,7 +4491,7 @@ function fitShape(n, path) {
     }
   }
 
-  // 一次读回。中间帧只合成相邻的两个阶段，回放和跳时均不累积误差。
+  // 灰度与原色共享一次读回。HSV 分割只用于《重构》的分色视野。
   function develop() {
     const original = surface();
     original.drawImage(image, 0, 0, W, H);
@@ -4305,8 +4506,6 @@ function fitShape(n, path) {
     const mono = original.createImageData(W, H);
     const selection = original.createImageData(W, H);
     const leaves = new Uint8ClampedArray(W * H);
-    const rust = new Uint8ClampedArray(W * H);
-    const lightMask = new Uint8ClampedArray(W * H);
     // 线性化 sRGB 后求 Rec.709 亮度，回到显示空间时略提暗部。
     const linear = Float32Array.from({ length: 256 }, (_, i) => {
       const v = i / 255;
@@ -4352,18 +4551,7 @@ function fitShape(n, path) {
           (1 - ramp(hue, 137, 166)) *
           ramp(sat, 0.12 + 0.11 * windowMask, 0.32 + 0.09 * windowMask) *
           ramp(v, 15, 39);
-        const oxide =
-          (1 - ramp(hue, 26, 42)) *
-          ramp(sat, 0.12, 0.37) *
-          (1 - ramp(v, 137, 201)) *
-          (1 - windowMask);
-        const sun =
-          (1 - ramp(hue, 50, 67)) *
-          ramp(v, 54, 115) *
-          (1 - windowMask * (1 - ramp(v, 222, 251)));
         leaves[p] = 255 * leaf;
-        rust[p] = 255 * oxide;
-        lightMask[p] = 255 * sun;
       }
     }
 
@@ -4387,90 +4575,23 @@ function fitShape(n, path) {
       iso[i + 1] = mix(base, rgb[i + 1] * 1.36 + 24, f);
       iso[i + 2] = mix(base * 1.06, rgb[i + 2] * 1.13 + 10, f);
       iso[i + 3] = 255;
-      rust[p] = Math.max(leaves[p], rust[p]);
-      lightMask[p] = Math.max(rust[p], lightMask[p]);
     }
     function print(data) {
       const ctx = surface();
       ctx.putImageData(data, 0, 0);
       return ctx.canvas;
     }
-    const isolate = print(selection);
-    // 分割图已写入画布，复用其缓冲区冲印各阶段。
-    function stage(mask) {
-      for (let p = 0; p < mask.length; p++) {
-        const i = p * 4,
-          l = mono.data[i],
-          f = mask[p] / 255;
-        iso[i] = mix(l, rgb[i], f);
-        iso[i + 1] = mix(l, rgb[i + 1], f);
-        iso[i + 2] = mix(l, rgb[i + 2], f);
-      }
-      return print(selection);
-    }
     return {
-      isolate,
-      frames: [
-        print(mono),
-        stage(leaves),
-        stage(rust),
-        stage(lightMask),
-        original.canvas,
-      ],
+      gray: print(mono),
+      color: original.canvas,
+      isolate: print(selection),
     };
   }
-
-  const { isolate, frames } = develop();
-  const gray = frames[0],
-    color = frames[4];
-  const wash = surface();
-  const origins = [
-    [1020, 693, 1260],
-    [497, 354, 1110],
-    [930, 252, 1150],
-    [935, 338, 1110],
-  ];
-  let previous = -1;
-  function tint(t, leafOrigin) {
-    if (t <= 4) return gray;
-    if (t >= 12) return color;
-    const phase = (t - 4) * 0.5,
-      index = Math.floor(phase);
-    const f = phase - index;
-    if (f === 0) return frames[index];
-    if (t === previous && index !== 0) return wash.canvas;
-    previous = t;
-    const [x, y, span] = index === 0 ? [...leafOrigin, 1500] : origins[index];
-    const radius = (0.04 + 1.84 * f) * span;
-    const gradient = wash.createRadialGradient(
-      x,
-      y,
-      Math.max(0, radius - span * 0.88),
-      x,
-      y,
-      radius,
-    );
-    const density = ramp(f, 0, 0.45);
-    gradient.addColorStop(0, `rgba(0,0,0,${density})`);
-    gradient.addColorStop(0.25, `rgba(0,0,0,${density * 0.86})`);
-    gradient.addColorStop(0.75, `rgba(0,0,0,${density * 0.14})`);
-    gradient.addColorStop(1, "rgba(0,0,0,0)");
-    wash.save();
-    wash.drawImage(frames[index + 1], 0, 0);
-    wash.globalCompositeOperation = "destination-in";
-    wash.fillStyle = gradient;
-    wash.fillRect(0, 0, W, H);
-    wash.globalCompositeOperation = "destination-over";
-    wash.drawImage(frames[index], 0, 0);
-    wash.restore();
-    return wash.canvas;
-  }
-
-  return { gray, color, tint, isolate };
+  return develop();
 }
 
-  // 共用描摹轮廓。只缓存局部坐标下的路径，允许镜头缩放和不同画布复用。
-const [drawPlant, drawButterfly] = (() => {
+  // 蝴蝶描摹轮廓。只缓存局部坐标下的路径，允许镜头缩放和不同画布复用。
+const drawButterfly = (() => {
   const path = (d) => new Path2D(d);
   function ramp(gradient, ...colors) {
     colors.forEach((c, i) => gradient.addColorStop(i / (colors.length - 1), c));
@@ -4498,356 +4619,18 @@ const [drawPlant, drawButterfly] = (() => {
     return p;
   }
   // 固定在表面的颗粒，镜头移动时不重新采样。
-  function grain(count, size, metal = false) {
+  function grain(count, size) {
     const p = new Path2D();
     let seed = 731;
     const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     for (let i = 0; i < count; i++) {
       const s = size * (0.12 + random() ** 3);
-      p.rect(
-        (random() - 0.5) * (metal ? 150 : 200),
-        random() * 214 - 107,
-        metal ? s * 22 : s,
-        s * 0.62,
-      );
+      p.rect((random() - 0.5) * 200, random() * 214 - 107, s, s * 0.62);
     }
     return p;
   }
   const pores = grain(3600, 1.2),
-    flecks = grain(950, 2.1),
-    scratches = grain(1100, 0.46, true);
-  const tint = (f, r, green, b, a = 1) => {
-    const gray = 0.23 * r + 0.68 * green + 0.09 * b;
-    const mix = (v) => Math.round(gray + (v - gray) * f);
-    return `rgba(${mix(r)},${mix(green)},${mix(b)},${a})`;
-  };
-  const smooth = (x) => ease(clamp(x));
-  const ribs = new Path2D(),
-    branches = new Path2D(),
-    folds = new Path2D();
-  for (let i = 0; i < 10; i++) {
-    const y = 91 - i * 17.7,
-      k = 1.1 - 0.23 * sin(i * 0.57);
-    ribs.moveTo(0, y);
-    ribs.bezierCurveTo(12, y - 17, 39, y - 16 * k, 63, y - 62 * k);
-    folds.moveTo(0, y);
-    folds.bezierCurveTo(12, y - 17, 39, y - 16 * k, 63, y - 62 * k);
-    folds.quadraticCurveTo(38, y - 9 * k, 0, y);
-    for (let j = 1; j < 9; j++) {
-      const u = j / 10,
-        v = 1 - u;
-      const x = u * (36 * v * v + u * (117 * v + 63 * u));
-      const z = y - u * (51 * v * v + k * u * (48 * v + 62 * u));
-      branches.moveTo(x, z);
-      branches.quadraticCurveTo(x + 5, z - 7, x + 6 + sin(i + j) * 2, z - 15);
-      branches.moveTo(x, z);
-      branches.quadraticCurveTo(x + 5, z + 1, x + 13, z - 3);
-    }
-  }
-  let blade;
-  const midrib = path("M0 -100 Q-1 -10 -2.5 95 L0 101 L2.3 95 Q.6 0 0 -100Z");
-  function leaf(color, small) {
-    blade ||= outline(shape(4));
-    const sap = smooth(color * 5),
-      green = smooth((color - 0.14) / 0.66);
-    g.save();
-    g.clip(blade);
-    // 颜色沿中脉向两缘展开，保留叶面两侧不同的逆光亮度。
-    for (const side of [-1, 1]) {
-      g.save();
-      g.scale(side, 1);
-      const skin = g.createLinearGradient(0, 0, 57, 0);
-      for (let j = 0; j <= 12; j++) {
-        const u = j / 12,
-          glow = sin(u * PI) * 24 + (side > 0 ? 31 : 0);
-        const amount = smooth((color - 0.14 - 0.44 * u) / 0.22);
-        skin.addColorStop(
-          u,
-          tint(
-            amount,
-            44 + glow + 44 * u,
-            102 + glow + 51 * u,
-            43 + glow * 0.54 + 8 * u,
-          ),
-        );
-      }
-      g.fillStyle = skin;
-      g.fillRect(-0.15, -101, 65, 202);
-      g.restore();
-    }
-    fill(
-      g,
-      blade,
-      ramp(
-        g.createLinearGradient(30, -93, -24, 93),
-        tint(green, 255, 253, 165, 0.74),
-        tint(green, 241, 230, 133, 0.13),
-        "rgba(0,0,0,0)",
-        tint(green, 5, 35, 25, 0.67),
-      ),
-    );
-    for (const side of [-1, 1]) {
-      g.save();
-      g.scale(side, 1);
-      if (side < 0) g.translate(0, 4);
-      fill(g, folds, "#ffffff12");
-      line(g, ribs, "#00000022", 2.8);
-      line(
-        g,
-        ribs,
-        ramp(
-          g.createLinearGradient(0, 0, 56, 0),
-          tint(sap, 223, 248, 134, 0.76),
-          tint(green, 220, 245, 144, 0.48),
-          "#ffffff24",
-        ),
-        small ? 1.45 : 1.05,
-      );
-      if (!small) line(g, branches, "#ffffff36", 0.52);
-      g.restore();
-    }
-    if (!small) {
-      fill(g, pores, "#ffffff29");
-      fill(g, flecks, "#00000014");
-    }
-    fill(
-      g,
-      midrib,
-      ramp(
-        g.createLinearGradient(-2, 0, 2, 0),
-        tint(sap, 85, 134, 41),
-        tint(sap, 194, 245, 101),
-        tint(sap, 242, 255, 180),
-      ),
-    );
-    line(g, path("M0 -98 Q.35 0 .9 98"), tint(sap, 208, 255, 124, 0.9), 1.1);
-    line(
-      g,
-      blade,
-      ramp(
-        g.createLinearGradient(0, -91, 0, 100),
-        "#ffffffdd",
-        tint(green, 231, 247, 152, 0.8),
-        "#ffffff3d",
-      ),
-      2.7,
-    );
-    g.restore();
-    line(g, blade, "#00000066", 0.7);
-  }
-  const panel = path("M2.5 -104 H57 L71 -90 V87 L57 101 H2.5 Z");
-  const seam = path("M10 -96 H54 L63 -86 V83 L53 93 H10Z");
-  function shutter() {
-    g.save();
-    fill(
-      g,
-      panel,
-      ramp(
-        g.createLinearGradient(4, -103, 54, 104),
-        "#989898",
-        "#595959",
-        "#303030",
-        "#494949",
-        "#222",
-      ),
-    );
-    line(g, panel, "#111", 2.5);
-    line(g, panel, "#c3c3c3", 0.8);
-    fill(
-      g,
-      seam,
-      ramp(
-        g.createLinearGradient(13, -80, 74, 48),
-        "#373737",
-        "#575757",
-        "#333",
-        "#232323",
-      ),
-    );
-    line(g, seam, "#1a1a1a", 2);
-    g.translate(0, 0.9);
-    line(g, seam, "#ffffff4a", 0.75);
-    g.translate(0, -0.9);
-    g.save();
-    g.clip(panel);
-    fill(g, scratches, "#ffffff1c");
-    fill(g, flecks, "#00000025");
-    g.restore();
-    g.fillStyle = ramp(
-      g.createLinearGradient(2, 0, 8, 0),
-      "#151515",
-      "#a4a4a4",
-      "#393939",
-    );
-    g.fillRect(2, -104, 6, 205);
-    for (const y of [-81, 78]) {
-      for (const x of [20, 52]) {
-        oval(g, x, y + 0.6, 4.1, 4.1, "#ffffff4d");
-        oval(g, x, y, 4, 4, "#141414");
-        oval(
-          g,
-          x,
-          y,
-          2.9,
-          2.9,
-          ramp(
-            g.createLinearGradient(x - 1, y - 3, x + 1, y + 3),
-            "#ccc",
-            "#666",
-            "#222",
-          ),
-        );
-        g.save();
-        g.translate(x, y);
-        g.rotate(x + y);
-        g.fillStyle = "#191919";
-        g.fillRect(-2.1, -0.55, 4.2, 1.1);
-        g.restore();
-      }
-    }
-    for (let y = -18; y <= 18; y += 9) {
-      g.fillStyle = "#606060";
-      g.fillRect(37, y + 1, 23, 3);
-      g.fillStyle = "#181818";
-      g.fillRect(37, y, 23, 3);
-    }
-    g.restore();
-  }
-  const petal = path(
-    "M0 1 C-7 -6 -18 -24 -6 -31 Q-3 -33 0 -31 Q6 -35 10 -27 C15 -17 5 -3 0 1Z",
-  );
-  function flower(f, bloom) {
-    g.save();
-    g.translate(116, -21);
-    g.rotate(0.22);
-    const opening = smooth(bloom),
-      pollen = smooth((bloom - 0.34) / 0.65);
-    oval(g, 0, 2, 6, 7, tint(f, 79, 108, 41));
-    for (let i = 0; i < 10; i++) {
-      const front = i >= 5,
-        a = smooth((bloom - (front ? 0.16 : 0)) / (front ? 0.84 : 0.88));
-      const theta = ((i % 5) - 2 + (front ? 0.5 : 0)) * 1.257;
-      g.save();
-      g.rotate(theta * (0.095 + 0.905 * a));
-      g.scale(
-        0.36 + 0.68 * a,
-        (0.56 + 0.48 * a) * (front ? 0.8 : 1) + 0.045 * sin(i * 9),
-      );
-      fill(
-        g,
-        petal,
-        ramp(
-          g.createLinearGradient(-3, 1, 4, -32),
-          tint(f, 128, 55, 12),
-          tint(f, 246, 148, 25),
-          tint(f, 255, front ? 218 : 191, 72),
-          tint(f, 255, 245, 171),
-        ),
-      );
-      line(g, petal, "#ffffff63", 0.7);
-      line(
-        g,
-        path("M0 0 Q-6 -15 -5 -26 M0 0 Q4 -11 6 -24 M0 0 Q-1 -13 1 -29"),
-        "#ffffff47",
-        0.65,
-      );
-      g.restore();
-    }
-    g.save();
-    g.scale(1, 1 - opening * 0.84);
-    fill(
-      g,
-      path("M0 6 Q-8 1 -8 -10 Q-4 -8 0 -3 Q5 -6 8 -13 Q8 2 0 6"),
-      tint(f, 116, 149, 52),
-    );
-    g.restore();
-    if (pollen > 0) {
-      g.scale(pollen, pollen);
-      oval(g, 0, 0, 8, 7, tint(f, 130, 59, 10));
-      for (let i = 0; i < 43; i++) {
-        const d = 1.16 * Math.sqrt(i),
-          a = i * 2.4;
-        oval(
-          g,
-          d * cos(a),
-          d * sin(a) - 1,
-          1.1,
-          1.35,
-          tint(f, 241, 154 + 64 * cos(a), 42),
-          a,
-        );
-      }
-    }
-    g.restore();
-  }
-  function drawPlant(t, stage, color = 0, bloom = 0) {
-    g.save();
-    g.lineJoin = "round";
-    g.lineCap = "round";
-    const f = smooth((color - 0.52) / 0.48),
-      wind = reduced() ? 0 : sin(t * 1.45) * 0.042;
-    const turn =
-      stage === 4 && !reduced()
-        ? 1 - 0.96 * smooth((cos(t * 0.85 + 2) - 0.45) / 0.48)
-        : 1;
-    function stem(d, width) {
-      const p = path(d),
-        paint = (r, v, b) =>
-          ramp(
-            g.createLinearGradient(0, 138, 0, 208),
-            tint(f, r, v, b),
-            tint(f, r, v, b, 0),
-          );
-      line(g, p, paint(29, 53, 31), width);
-      line(g, p, paint(105, 137, 54), width * 0.68);
-      g.save();
-      g.translate(width * 0.19, 0);
-      line(g, p, paint(198, 207, 109), width * 0.21);
-      g.restore();
-    }
-    // A continuous stem descends behind the sill, even in portrait crops.
-    const stalk = path("M-1 112 Q-14 163 -7 230 C0 308 -45 450 -8 650");
-    line(g, stalk, tint(f, 16, 33, 24), 8.2);
-    line(
-      g,
-      stalk,
-      ramp(
-        g.createLinearGradient(0, 112, 0, 308),
-        tint(f, 135, 157, 67),
-        tint(f, 55, 88, 38),
-        tint(f, 18, 30, 21),
-      ),
-      5.6,
-    );
-    line(
-      g,
-      path("M-3 113 Q-16 163 -9 230"),
-      tint(f, 200, 221, 132, 0.46),
-      1.15,
-    );
-    stem("M-9 204 Q-11 135 0 96", 7);
-    stem("M-9 174 C33 98 87 151 116 -18", 3.6);
-    flower(f, bloom);
-    for (const [x, y, s, a] of [
-      [-101, 22, 0.51, -0.55],
-      [111, 66, 0.47, 0.64],
-      [-79, 122, 0.39, -1.15],
-    ]) {
-      const angle = a * turn + wind * cos(a * 5);
-      const bx = x - sin(angle) * 99 * s,
-        by = y + cos(angle) * 99 * s;
-      stem(`M-8 166 Q${bx * 0.86} ${by + 42} ${bx} ${by}`, 4);
-      g.save();
-      g.translate(x, y);
-      g.rotate(angle);
-      g.scale(s, s);
-      leaf(f, true);
-      g.restore();
-    }
-    leaf(color, false);
-    if (stage === 4) shutter();
-    g.restore();
-  }
+    flecks = grain(950, 2.1);
 
   // 从胸部向双翼外缘取交点，斑点与翅脉随标准轮廓一起收展。
   let wings, veins, marks;
@@ -4980,7 +4763,7 @@ const [drawPlant, drawButterfly] = (() => {
     }
     c.restore();
   }
-  return [drawPlant, drawButterfly];
+  return drawButterfly;
 })();
 
   // 新生 · 坐标原点在掌心。所有硬件沿各自的关节局部轴绘制。
@@ -6235,7 +6018,12 @@ function inRoom(layer, paint) {
   g.rect(0, 0, 1440, 900);
   g.clip();
   g.drawImage(layer, 0, 0);
-  if (stage >= 3) drawDew(g, 3.65, layer === scene.edges ? 0 : 1);
+  if (stage >= 5) {
+    const color = layer === scene.edges ? 0 : 1;
+    drawDew(g, (leafTime + clock) % dropPeriod, color, {
+      foliage: color,
+    });
+  }
   if (stage >= 4 && receiver && layer !== scene.edges) monitor();
   g.lineJoin = g.lineCap = "round";
   paint();
@@ -6364,8 +6152,60 @@ function resetClues() {
   else if (stage < 3) receiver = null;
   panel.dataset.stored = "0";
 }
-function plantAt(t, color, bloom = 0, covered = false) {
-  study(() => drawPlant(t, covered ? 4 : 5, color, bloom), ...props[4]);
+// Keep the leaf, its falling water and the CRT in the same room. The breeze
+// begins after Noise clears, before the next puzzle takes input.
+function leafRoom(layer, wind, a = 0, refracted = false, front = null) {
+  if (!refracted) g.drawImage(layer, ...roomFrame.rect);
+  const foliage = layer === vision.color ? 1 : 0;
+  waterDetail(
+    g,
+    roomFrame,
+    clock,
+    layer === vision.gray && !refracted ? layer : null,
+    1,
+    { wind, time: clock, foliage, front },
+  );
+  g.save();
+  g.translate(roomFrame.x, roomFrame.y);
+  g.scale(roomFrame.s, roomFrame.s);
+  receiver ??= createReceiver();
+  receiver.sample(clock, stage === 4 || phase === "done" || phase === "reveal");
+  monitor();
+  if (wind) {
+    const glint = reduced() ? 0.6 : 0.5 + 0.5 * cos(clock * 2.32 + 0.4);
+    const strength = wind * (0.2 + 0.8 * glint);
+    const flex = dewFlex(clock % dropPeriod);
+    g.save();
+    g.globalCompositeOperation = "lighter";
+    light("gray", 604, 569 + flex, 15, 0.45 * strength);
+    light("gray", 604, 569 + flex, 5, 0.85 * strength);
+    g.restore();
+  }
+  if (a > 4) {
+    // Lift from an existing flower, then join the figure-eight at its crossing.
+    const k = ease((a - 4.8) / 3);
+    const x = 974 + 70 * sin(PI * k) - 45 * k,
+      y = 679 - 282 * k;
+    const flap = reduced() ? 0.62 : 0.62 + 0.37 * sin(22 * (a - 7.8));
+    g.globalAlpha = ease((a - 4) / 0.8);
+    drawButterfly(g, x, y, 17 + 4 * k, flap, 0.23 + 0.61 * k);
+  }
+  g.restore();
+}
+function restoreLeaf(a) {
+  // One wave, one origin, all channels. Its leading edge is also the
+  // clipping boundary for the living vine, even if the camera moves.
+  if (a < waveDuration) {
+    refraction ??= createRefraction(g, vision.gray, vision.color, releasePoint);
+    refraction.draw(a / waveDuration, roomFrame, (wave) => {
+      leafRoom(vision.gray, 1 - ease(a / 1.1), a, true, wave);
+    });
+    const k = ease(a / 0.36);
+    light("core", ...roomFrame.point(releasePoint), 8 + 16 * k, 1 - k);
+  } else {
+    refraction = null;
+    leafRoom(vision.color, 0, a);
+  }
 }
 function observe(t) {
   const time = reduced() ? 0 : clock,
@@ -6378,22 +6218,14 @@ function observe(t) {
       breatheOnGlass(t);
       break;
     case 3:
-      inRoom(vision.gray, () => {
-        receiver.sample(clock);
-        monitor();
-        // Sensor noise belongs to the entire image, including the CRT glass.
-        sensorNoise(g, roomFrame, frameTime, 1);
-      });
+      leafRoom(vision.gray, 0);
+      sensorNoise(g, roomFrame, frameTime, 1);
       break;
     case 4:
-      inRoom(vision.gray, () => {
-        g.globalAlpha = 0.67 + 0.33 * focus;
-        plantAt(time, 0, 0, true);
-      });
+      leafRoom(vision.gray, 1);
       break;
     case 5:
       inRoom(vision.color, () => {
-        plantAt(time, 1);
         flight(time, focus);
       });
       break;
@@ -6414,7 +6246,6 @@ function observe(t) {
       break;
     case 7:
       inRoom(vision.color, () => {
-        plantAt(time, 1, 0.54);
         study(() => drawPalm(time, -1), ...props[7]);
       });
       break;
@@ -6442,42 +6273,22 @@ function reward(a) {
       sensorNoise(g, roomFrame, frameTime, 1);
       break;
     case 3:
-      inRoom(vision.gray, () => {
-        plantAt(t, 0, 0, true);
-        receiver.sample(clock, true);
-        monitor();
-      });
+      leafRoom(vision.gray, ease((a - durations[3]) / 2.8));
       break;
     case 4:
-      inRoom(vision.tint(a, sites[4].slice(0, 2)), () => {
-        plantAt(t, ease((a - 1) / 3));
-        if (a > 9) {
-          const k = ease((a - 10.6) / 2.9);
-          g.globalAlpha = ease((a - 9) / 1.7);
-          drawButterfly(
-            g,
-            1080 - 151 * k,
-            575 - 178 * k + sin(t * 3) * 4,
-            20,
-            0.63 + 0.32 * sin(13 * t),
-            0.23,
-          );
-        }
-      });
+      leafRoom(vision.color, 0, a);
       break;
     case 5:
       inRoom(vision.color, () => {
-        plantAt(t, 1);
         motionEcho(t, a);
       });
       break;
     case 6:
-      inRoom(vision.color, () => plantAt(t, 1, 0.54));
+      inRoom(vision.color, () => {});
       systems(a);
       break;
     case 7: {
       inRoom(vision.color, () => {
-        plantAt(t, 1, 0.54 + 0.46 * ease(a / 2.7));
         if (a < 3.9) study(() => drawPalm(t, a), ...props[7]);
       });
       if (a > 3.7) {
@@ -6744,7 +6555,7 @@ function systems(a) {
 
   // The room camera owns pointer capture, including a second finger taking
 // over the gesture. Do not reset it while the pen is down or being cancelled.
-const directInk = () => stage === 2 || stage === 3;
+const directInk = () => stage >= 2 && stage <= 4;
 let worldSpeed, refraction, releasePoint, moved, tap, tapTime;
 const normalLabel = canvas.getAttribute("aria-label");
 function resetRoomInk() {
@@ -6757,11 +6568,18 @@ function resetRoomInk() {
       ? "左键或单指沿着碎玻璃和倒影一笔画回起点。滚轮或双指缩放，放大后按住右键或双指平移，按 0 恢复全景。"
       : stage === 3
         ? "把电视留在画面中，停稳视野等待雪花退去。沿双峰波形从任一端用左键或单指画一笔。滚轮或双指缩放，右键或双指平移。"
-        : normalLabel,
+        : stage === 4
+          ? "观察滴水的叶子，等前方的叶片随风移开。左键或单指一笔补全整片叶缘。滚轮或双指缩放，按 0 恢复全景。"
+          : normalLabel,
   );
 }
 function advanceWorld(dt) {
-  const target = ["draw", "snap", "reveal"].includes(phase) ? 0.2 : 1;
+  const target =
+    phase === "reveal" && stage === 4
+      ? 0.2 + 0.8 * ease((frameTime - since - 1.4) / 1.4)
+      : ["draw", "snap", "reveal"].includes(phase)
+        ? 0.2
+        : 1;
   const blend = 1 - Math.exp(-dt / 0.105);
   clock += target * dt + (worldSpeed - target) * 0.105 * blend;
   worldSpeed += (target - worldSpeed) * blend;
@@ -6799,7 +6617,10 @@ const roomPen = {
     } else {
       if (distance(stop, path.at(-1)) > 0) path.push(stop);
       // Distortion and snow never alter the target or gate a valid stroke.
-      paired = fitShape(stage, path);
+      paired =
+        stage === 4
+          ? fitDewLeaf(path, dewFlex(clock % dropPeriod))
+          : fitShape(stage, path);
       if (paired) {
         releasePoint = roomFrame.local(p);
         transition("snap");
@@ -6868,24 +6689,22 @@ function restoreVision(progress) {
     g,
     stage === 2 ? scene.edges : vision.gray,
     vision.gray,
-    roomFrame,
     releasePoint,
   );
   if (stage === 2) {
     let crest;
-    const shown = refraction.draw(progress, (front) => { crest = front; });
+    const shown = refraction.draw(progress, roomFrame, (front) => {
+      crest = front;
+    });
     waterDetail(g, roomFrame, clock, null, shown([649, 516]));
-    sensorNoise(g, roomFrame, frameTime, faintGrain, { front: crest, behind: 1 });
+    sensorNoise(g, roomFrame, frameTime, faintGrain, {
+      front: crest,
+      behind: 1,
+    });
   } else {
-    refraction.draw(progress, (front) => {
-      g.save();
-      g.translate(roomFrame.x, roomFrame.y);
-      g.scale(roomFrame.s, roomFrame.s);
-      drawDew(g, 3.65, 1);
-      receiver.sample(clock, true);
-      monitor();
+    refraction.draw(progress, roomFrame, (front) => {
+      leafRoom(vision.gray, 0, 0, true);
       sensorNoise(g, roomFrame, frameTime, 1, { front });
-      g.restore();
     });
   }
   if (!reduced() && progress < 0.1) {
@@ -6900,8 +6719,10 @@ function restoreVision(progress) {
     R = roomFrame.s * prop[2];
   }
   const explore = roomCamera(canvas, {
-    enabled: () =>
-      panel.open && (phase === "observe" || (phase === "done" && stage !== 7)),
+    enabled: () => panel.open && (
+      phase === "observe" || phase === "snap" || phase === "reveal" ||
+      (phase === "done" && stage !== 7)
+    ),
     update: (view) => {
       if (stage === 3 && phase === "observe") receiver?.move(view);
       roomFrame = view;
@@ -6909,7 +6730,6 @@ function restoreVision(progress) {
       if (directInk()) {
         hover = null;
         clearTrail();
-        refraction = null;
       }
       if (stage === 5) {
         tracker ??= createTracker();
@@ -6978,7 +6798,8 @@ function restoreVision(progress) {
     phase = name;
     since = now();
     panel.dataset.phase = phase;
-    explore.reset();
+    // Keep a pinch or a pan alive across the two parts of a repair.
+    if (name !== "reveal" && name !== "done") explore.reset();
     whisper.textContent = "";
     whisper.style.opacity = "1";
     const idle = name === "observe",
@@ -7006,7 +6827,7 @@ function restoreVision(progress) {
       b.classList.toggle("stored", !!(stored & (1 << j)));
     }
   }
-  function start(n, elapsed = 2.4) {
+  function start(n, elapsed = n === 2 ? 2.4 : 0) {
     cancelAnimationFrame(frame);
     explore.reset();
     phase = null;
@@ -7016,7 +6837,7 @@ function restoreVision(progress) {
     failures = 0;
     mirror = null;
     paired = null;
-    clock = n === 2 ? elapsed : 0;
+    clock = elapsed;
     resetRoomInk();
     lastFail = -99;
     panel.dataset.stage = stage;
@@ -7223,7 +7044,7 @@ function restoreVision(progress) {
       null,
       [],
       [],
-      [0, 120],
+      [],
       [0],
       [],
       [0, 120],
@@ -7255,7 +7076,6 @@ function restoreVision(progress) {
       light("hot", a * R, b * R, Math.min(6, R * 0.06), 0.9);
     }
     if (id === null) {
-      if (stage === 4 && more) trace(124, 236, 0.54, f);
       if (stage === 5 && more) anchors.push(60, 180);
       if (stage === 7 && more) anchors.push(32, 98, 142, 208);
       if (help && ready()) {
@@ -7284,7 +7104,7 @@ function restoreVision(progress) {
       "",
       "",
       "",
-      "沿着叶缘，回到叶尖。",
+      "",
       "再越过一次交点。",
       "从外向内，让三段相接。",
       "这一次，记住它的轮廓。",
@@ -7322,10 +7142,10 @@ function restoreVision(progress) {
         alpha,
       );
   }
-  const durations = [0, 0, waveDuration, waveDuration, 12.8, 4.1, 4.8, 7.6];
+  const durations = [0, 0, waveDuration, waveDuration, 7.8, 4.1, 4.8, 7.6];
   // The repaired room rests briefly, then the next organ comes online without
   // asking the player to select a chapter.
-  const rests = [0, 0, 3, 1.5, 2.4, 2, 2.4, 0];
+  const rests = [0, 0, 3, 3, 2.4, 2, 2.4, 0];
   function tick() {
     if (!panel.open) return;
     const t = now(),
@@ -7381,8 +7201,10 @@ function restoreVision(progress) {
         break;
       case "reveal": {
         const end = durations[stage];
-        const a = reduced() ? (age * end) / 1.5 : age;
-        if (directInk()) {
+        const a = reduced() ? (age * end) / (stage === 4 ? 3 : 1.5) : age;
+        if (stage === 4) {
+          restoreLeaf(a);
+        } else if (directInk()) {
           restoreVision(clamp(a / end));
           if (a >= end) refraction = null;
         } else aperture(ease(age / (reduced() ? 0.14 : 1.08)), () => reward(a));
@@ -7394,7 +7216,8 @@ function restoreVision(progress) {
           reward(durations[stage] + age);
           if (age >= rests[stage] && !explore.busy()) {
             g.restore();
-            start(stage + 1);
+            if (stage >= 4) leafTime = (leafTime + clock) % dropPeriod;
+            start(stage + 1, stage === 2 || stage === 3 ? clock : 0);
             return;
           }
         } else ending(8 + age, age);

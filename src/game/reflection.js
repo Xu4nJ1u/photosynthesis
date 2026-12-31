@@ -1,6 +1,6 @@
 // The room camera owns pointer capture, including a second finger taking
 // over the gesture. Do not reset it while the pen is down or being cancelled.
-const directInk = () => stage === 2 || stage === 3;
+const directInk = () => stage >= 2 && stage <= 4;
 let worldSpeed, refraction, releasePoint, moved, tap, tapTime;
 const normalLabel = canvas.getAttribute("aria-label");
 function resetRoomInk() {
@@ -13,11 +13,18 @@ function resetRoomInk() {
       ? "左键或单指沿着碎玻璃和倒影一笔画回起点。滚轮或双指缩放，放大后按住右键或双指平移，按 0 恢复全景。"
       : stage === 3
         ? "把电视留在画面中，停稳视野等待雪花退去。沿双峰波形从任一端用左键或单指画一笔。滚轮或双指缩放，右键或双指平移。"
-        : normalLabel,
+        : stage === 4
+          ? "观察滴水的叶子，等前方的叶片随风移开。左键或单指一笔补全整片叶缘。滚轮或双指缩放，按 0 恢复全景。"
+          : normalLabel,
   );
 }
 function advanceWorld(dt) {
-  const target = ["draw", "snap", "reveal"].includes(phase) ? 0.2 : 1;
+  const target =
+    phase === "reveal" && stage === 4
+      ? 0.2 + 0.8 * ease((frameTime - since - 1.4) / 1.4)
+      : ["draw", "snap", "reveal"].includes(phase)
+        ? 0.2
+        : 1;
   const blend = 1 - Math.exp(-dt / 0.105);
   clock += target * dt + (worldSpeed - target) * 0.105 * blend;
   worldSpeed += (target - worldSpeed) * blend;
@@ -55,7 +62,10 @@ const roomPen = {
     } else {
       if (distance(stop, path.at(-1)) > 0) path.push(stop);
       // Distortion and snow never alter the target or gate a valid stroke.
-      paired = fitShape(stage, path);
+      paired =
+        stage === 4
+          ? fitDewLeaf(path, dewFlex(clock % dropPeriod))
+          : fitShape(stage, path);
       if (paired) {
         releasePoint = roomFrame.local(p);
         transition("snap");
@@ -124,24 +134,22 @@ function restoreVision(progress) {
     g,
     stage === 2 ? scene.edges : vision.gray,
     vision.gray,
-    roomFrame,
     releasePoint,
   );
   if (stage === 2) {
     let crest;
-    const shown = refraction.draw(progress, (front) => { crest = front; });
+    const shown = refraction.draw(progress, roomFrame, (front) => {
+      crest = front;
+    });
     waterDetail(g, roomFrame, clock, null, shown([649, 516]));
-    sensorNoise(g, roomFrame, frameTime, faintGrain, { front: crest, behind: 1 });
+    sensorNoise(g, roomFrame, frameTime, faintGrain, {
+      front: crest,
+      behind: 1,
+    });
   } else {
-    refraction.draw(progress, (front) => {
-      g.save();
-      g.translate(roomFrame.x, roomFrame.y);
-      g.scale(roomFrame.s, roomFrame.s);
-      drawDew(g, 3.65, 1);
-      receiver.sample(clock, true);
-      monitor();
+    refraction.draw(progress, roomFrame, (front) => {
+      leafRoom(vision.gray, 0, 0, true);
       sensorNoise(g, roomFrame, frameTime, 1, { front });
-      g.restore();
     });
   }
   if (!reduced() && progress < 0.1) {

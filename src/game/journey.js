@@ -29,6 +29,7 @@ function mountJourney() {
     phase,
     since,
     clock = 0,
+    leafTime = 0,
     frameTime = 0,
     vision,
     mirror;
@@ -46,7 +47,7 @@ function mountJourney() {
     modeAt,
     foundAt,
     endingAt;
-  // Only chapters 4–7 still require discovery before drawing an afterimage.
+  // Only chapters 5–7 still require discovery before drawing an afterimage.
   const ready = () => (stage === 6 ? stored === 7 : foundAt !== null);
   const attention = () =>
     foundAt === null ? 0 : reduced() ? 1 : ease((now() - foundAt) / 0.65);
@@ -57,7 +58,7 @@ function mountJourney() {
     null,
     shardPose,
     [377.5, 527.5, (115 * 120) / 264],
-    [1080, 611, 74],
+    dewPose,
     [929, 397, 208],
     null,
     [1146, 750, 94],
@@ -67,7 +68,7 @@ function mountJourney() {
     null,
     null,
     null,
-    [1080, 611, 100, 105],
+    null,
     null,
     null,
     [1146, 705, 130, 170],
@@ -137,8 +138,10 @@ function mountJourney() {
     R = roomFrame.s * prop[2];
   }
   const explore = roomCamera(canvas, {
-    enabled: () =>
-      panel.open && (phase === "observe" || (phase === "done" && stage !== 7)),
+    enabled: () => panel.open && (
+      phase === "observe" || phase === "snap" || phase === "reveal" ||
+      (phase === "done" && stage !== 7)
+    ),
     update: (view) => {
       if (stage === 3 && phase === "observe") receiver?.move(view);
       roomFrame = view;
@@ -146,7 +149,6 @@ function mountJourney() {
       if (directInk()) {
         hover = null;
         clearTrail();
-        refraction = null;
       }
       if (stage === 5) {
         tracker ??= createTracker();
@@ -215,7 +217,8 @@ function mountJourney() {
     phase = name;
     since = now();
     panel.dataset.phase = phase;
-    explore.reset();
+    // Keep a pinch or a pan alive across the two parts of a repair.
+    if (name !== "reveal" && name !== "done") explore.reset();
     whisper.textContent = "";
     whisper.style.opacity = "1";
     const idle = name === "observe",
@@ -243,7 +246,7 @@ function mountJourney() {
       b.classList.toggle("stored", !!(stored & (1 << j)));
     }
   }
-  function start(n, elapsed = 2.4) {
+  function start(n, elapsed = n === 2 ? 2.4 : 0) {
     cancelAnimationFrame(frame);
     explore.reset();
     phase = null;
@@ -253,7 +256,7 @@ function mountJourney() {
     failures = 0;
     mirror = null;
     paired = null;
-    clock = n === 2 ? elapsed : 0;
+    clock = elapsed;
     resetRoomInk();
     lastFail = -99;
     panel.dataset.stage = stage;
@@ -460,7 +463,7 @@ function mountJourney() {
       null,
       [],
       [],
-      [0, 120],
+      [],
       [0],
       [],
       [0, 120],
@@ -492,7 +495,6 @@ function mountJourney() {
       light("hot", a * R, b * R, Math.min(6, R * 0.06), 0.9);
     }
     if (id === null) {
-      if (stage === 4 && more) trace(124, 236, 0.54, f);
       if (stage === 5 && more) anchors.push(60, 180);
       if (stage === 7 && more) anchors.push(32, 98, 142, 208);
       if (help && ready()) {
@@ -521,7 +523,7 @@ function mountJourney() {
       "",
       "",
       "",
-      "沿着叶缘，回到叶尖。",
+      "",
       "再越过一次交点。",
       "从外向内，让三段相接。",
       "这一次，记住它的轮廓。",
@@ -559,10 +561,10 @@ function mountJourney() {
         alpha,
       );
   }
-  const durations = [0, 0, waveDuration, waveDuration, 12.8, 4.1, 4.8, 7.6];
+  const durations = [0, 0, waveDuration, waveDuration, 7.8, 4.1, 4.8, 7.6];
   // The repaired room rests briefly, then the next organ comes online without
   // asking the player to select a chapter.
-  const rests = [0, 0, 3, 1.5, 2.4, 2, 2.4, 0];
+  const rests = [0, 0, 3, 3, 2.4, 2, 2.4, 0];
   function tick() {
     if (!panel.open) return;
     const t = now(),
@@ -618,8 +620,10 @@ function mountJourney() {
         break;
       case "reveal": {
         const end = durations[stage];
-        const a = reduced() ? (age * end) / 1.5 : age;
-        if (directInk()) {
+        const a = reduced() ? (age * end) / (stage === 4 ? 3 : 1.5) : age;
+        if (stage === 4) {
+          restoreLeaf(a);
+        } else if (directInk()) {
           restoreVision(clamp(a / end));
           if (a >= end) refraction = null;
         } else aperture(ease(age / (reduced() ? 0.14 : 1.08)), () => reward(a));
@@ -631,7 +635,8 @@ function mountJourney() {
           reward(durations[stage] + age);
           if (age >= rests[stage] && !explore.busy()) {
             g.restore();
-            start(stage + 1);
+            if (stage >= 4) leafTime = (leafTime + clock) % dropPeriod;
+            start(stage + 1, stage === 2 || stage === 3 ? clock : 0);
             return;
           }
         } else ending(8 + age, age);
