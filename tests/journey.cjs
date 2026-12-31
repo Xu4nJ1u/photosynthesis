@@ -112,14 +112,20 @@ async function frame(p, name) {
   if (shots)
     await p.screenshot({ path: path.join(root, `dist/j-${name}.png`) });
 }
-async function stroke(p, points, touch = false) {
+async function stroke(p, points, touch = false, directStage) {
+  async function checkPress() {
+    await step(p, 32, "draw", directStage);
+    assert((await pixels(p)).black < 0.92, "the room stays visible under the pen");
+  }
   if (touch) {
     const dev = await p.context().newCDPSession(p);
-    for (const [i, [x, y]] of points.entries())
+    for (const [i, [x, y]] of points.entries()) {
       await dev.send("Input.dispatchTouchEvent", {
         type: i ? "touchMove" : "touchStart",
         touchPoints: [{ x, y }],
       });
+      if (!i && directStage) await checkPress();
+    }
     await dev.send("Input.dispatchTouchEvent", {
       type: "touchEnd",
       touchPoints: [],
@@ -128,6 +134,7 @@ async function stroke(p, points, touch = false) {
   } else {
     await p.mouse.move(...points[0]);
     await p.mouse.down();
+    if (directStage) await checkPress();
     for (const pt of points.slice(1)) await p.mouse.move(...pt);
     await p.mouse.up();
   }
@@ -217,8 +224,6 @@ async function pixels(p) {
     let color = 0,
       green = 0,
       gray = 0,
-      energy = 0,
-      noise = 0,
       count = 0,
       black = 0;
     for (let y = 0; y < h; y += 3)
@@ -234,24 +239,131 @@ async function pixels(p) {
         if (g > r + 15 && g > b + 15) green++;
         if (!r && !g && !b) black++;
         if (r > 40 && r < 215) gray++;
-        if (
-          x > left + 331 * scale &&
-          x < left + 365 * scale &&
-          y > top + 526 * scale &&
-          y < top + 549 * scale
-        ) {
-          noise += Math.abs(r - d[i + 8]);
-          energy++;
-        }
       }
     return {
       color: color / count,
       green: green / count,
       gray: gray / count,
       black: black / count,
-      noise: noise / energy,
     };
   });
+}
+// Sample the glass in room coordinates. Zoom is anchored at its centre.
+async function television(p, zoom = 1) {
+  return p.locator("#field").evaluate((c, { pose: [u, v, r], zoom }) => {
+    const fit = Math.min(c.width / 1440, c.height / 900),
+      s = fit * zoom,
+      cx = c.width / 2 + (u - 720) * fit,
+      cy = c.height / 2 + (v - 450) * fit,
+      left = Math.floor(cx - 50 * s), top = Math.floor(cy - 36 * s),
+      w = Math.ceil(100 * s), h = Math.ceil(72 * s),
+      data = c.getContext("2d").getImageData(left, top, w, h).data;
+    let noise = 0, count = 0;
+    const signal = [0, 0, 0], area = [0, 0, 0];
+    for (let y = 0; y < h; y++) {
+      const dy = (top + y + 0.5 - cy) / s;
+      for (let x = 0; x < w - 1; x++) {
+        const dx = (left + x + 0.5 - cx) / s, i = 4 * (y * w + x);
+        // Adjacent screen pixels catch enlarged grain. Stay clear of the trace.
+        if (Math.abs(dy) > 26) {
+          noise += Math.abs(data[i] - data[i + 4]);
+          count++;
+        }
+        // Each crest and the trough should outshine the opposite side of the glass.
+        for (let k = 0; k < 3; k++) {
+          if (Math.abs(dx - (k - 1) * 2 * r / 3) > 6) continue;
+          const peak = (k === 1 ? 1 : -1) * 0.39 * r;
+          if (Math.abs(dy - peak) > 2.5) continue;
+          const opposite = Math.round(2 * (cy - top) - 1 - y);
+          signal[k] += data[i] - data[4 * (opposite * w + x)];
+          area[k]++;
+        }
+      }
+    }
+    return {
+      samples: +c.closest("dialog").dataset.samples,
+      noise: noise / count,
+      contrast: signal.map((value, k) => value / area[k]),
+    };
+  }, { pose: target[3], zoom });
+}
+async function checkSnow(p, zoom, reduced = false) {
+  const [clientX, clientY] = project(p, ...target[3]);
+  // Sample above the trace and on the dark foliage left of the TV, clear of the brush.
+  const snow = () => p.locator("#field").evaluate((c, [x, y, zoom]) => {
+    const rect = c.getBoundingClientRect(),
+      sx = c.width / rect.width, sy = c.height / rect.height,
+      scale = zoom * Math.min(rect.width / 1440, rect.height / 900);
+    function patch(dx, dy) {
+      const { data } = c.getContext("2d").getImageData(
+        Math.round((x - rect.left + dx * scale) * sx),
+        Math.round((y - rect.top + dy * scale) * sy),
+        Math.round(48 * scale * sx), Math.round(8 * scale * sy),
+      );
+      // Stage 3 is grayscale, so each channel equals luma.
+      return Array.from({ length: data.length / 4 }, (_, i) => data[4 * i]);
+    }
+    return [patch(-24, -36), patch(-125, 18)];
+  }, [clientX, clientY, zoom]);
+  let before = await snow(), changes = 0;
+  // 192 ms spans four or five shared 24 Hz ticks, regardless of start phase.
+  for (let i = 0; i < 12; i++) {
+    await p.clock.runFor(16);
+    const after = await snow();
+    const [crt, background] = after.map((patch, k) =>
+      patch.reduce((sum, v, j) => sum + Math.abs(v - before[k][j]), 0) / patch.length,
+    );
+    before = after;
+    if (crt < 1 && background < 1) continue;
+    const live = reduced
+      ? crt > 1 && crt < 18 && background > 1 && background < 12
+      : crt > 5 && background > 2;
+    assert(live, JSON.stringify({ zoom, reduced, crt, background }));
+    changes++;
+  }
+  assert(changes === 4 || changes === 5, JSON.stringify({ zoom, changes }));
+}
+async function settleTelevision(p, touch) {
+  const early = await television(p);
+  assert(early.samples >= 1 && early.samples < 10, JSON.stringify(early));
+  for (let i = 0; i < 7; i++) {
+    if (!touch) await p.mouse.move(...project(p, 540 + 90 * i, 310));
+    await step(p, 480, "observe", 3);
+  }
+  const steady = await television(p);
+  assert(steady.samples >= 40 && steady.samples <= 46, JSON.stringify(steady));
+  assert(steady.contrast.every((v) => v > 10), JSON.stringify(steady));
+  await frame(p, touch ? "narrow-signal" : "wide-signal");
+  await checkSnow(p, 1, touch);
+  if (touch) return;
+  const [clientX, clientY] = project(p, ...target[3]);
+  await p.dispatchEvent("#field", "wheel", { deltaY: -500, clientX, clientY });
+  const zoom = 1.2 ** 5;
+  await p.clock.runFor(32);
+  await checkSnow(p, zoom);
+  await step(p, 180, "observe", 3);
+  const moving = await television(p, zoom);
+  assert(moving.samples >= 1 && moving.samples < steady.samples / 2, JSON.stringify(moving));
+  await step(p, 3550, "observe", 3);
+  const close = await television(p, zoom);
+  assert.equal(close.samples, 46, JSON.stringify(close));
+  assert(
+    close.contrast.every((v, i) => v > 10 && v > moving.contrast[i]),
+    JSON.stringify({ moving, close }),
+  );
+  for (const view of [early, moving, close])
+    assert(
+      Math.abs(view.noise / steady.noise - 1) < 0.2,
+      JSON.stringify({ view, steady }),
+    );
+  await checkSnow(p, zoom);
+  await frame(p, "zoom-signal");
+  await pan(p, [[550, 300], [620, 350]]);
+  await step(p, 400, "observe", 3);
+  const moved = Number(await p.getAttribute("#journey", "data-samples"));
+  assert(moved >= 1 && moved < close.samples / 2, `pan: ${moved}`);
+  await p.keyboard.press("0");
+  await step(p, 400, "observe", 3);
 }
 // Compare rendered pixels independently of the controller state. Count isolated
 // points in the flight corridor, away from the current butterfly and window rim.
@@ -391,6 +503,7 @@ async function play(p, n, touch = false) {
   assert.equal(await p.getAttribute("#journey", "data-found"), "false");
   await frame(p, (touch ? "narrow-" : "wide-") + n);
   if (n === 4) assert(before.color < 0.001);
+  if (n === 3) await settleTelevision(p, touch);
   assert.equal(await p.locator("#jEye").count(), 0);
   assert.equal(await p.locator("#jNext").count(), 0);
   // Clicking elsewhere leaves the eyes open and grants no fragment.
@@ -400,25 +513,32 @@ async function play(p, n, touch = false) {
   await step(p, 900, "observe", n);
   assert.equal(await p.getAttribute("#journey", "data-found"), "false");
   assert.equal(await p.getAttribute("#journey", "data-stored"), "0");
-  if (n === 2) {
-    // Even a tap on the pool isn't a discovery. A circle over the same
-    // footprint must also return straight to observation, without a hint.
-    const pool = project(p, ...locations[2]);
-    if (touch) await p.touchscreen.tap(...pool);
-    else await p.mouse.click(...pool);
-    await step(p, 80, "observe", 2);
-    await stroke(p, ink(p, 2, 0), touch);
-    await step(p, 800, "observe", 2);
-    assert.equal(await p.getAttribute("#journey", "data-found"), "false");
-    await step(p, 5000, "observe", 2);
+  const direct = n === 2 || n === 3;
+  if (direct) {
+    // A tap on the clue or a circle over it returns to the room without a hint.
+    const clue = project(p, ...locations[n]);
+    if (touch) await p.touchscreen.tap(...clue);
+    else await p.mouse.click(...clue);
+    await step(p, 80, "observe", n);
     assert.equal(await p.textContent("#jWhisper"), "");
-  } else await memoryTrial(p, n, touch);
-  await stroke(p, ink(p, n), touch);
-  await step(p, 450, "snap", n);
-  await step(p, 1000, "reveal", n);
-  if (n === 2) {
-    await step(p, touch ? 1300 : 3350, "reveal", 2);
-    await step(p, 250, "done", 2);
+    await stroke(p, ink(p, n, 0), touch, n);
+    await step(p, 0, "observe", n);
+    await step(p, 800, "observe", n);
+    assert.equal(await p.getAttribute("#journey", "data-found"), "false");
+    assert.equal(await p.textContent("#jWhisper"), "");
+    await step(p, 5000, "observe", n);
+    assert.equal(await p.textContent("#jWhisper"), "");
+    await stroke(p, ink(p, n), touch, n);
+    await step(p, 0, "snap", n);
+    await step(p, 1360, "snap", n);
+    await step(p, 100, "reveal", n);
+    await step(p, touch ? 1300 : 3350, "reveal", n);
+    await step(p, 250, "done", n);
+  } else {
+    await memoryTrial(p, n, touch);
+    await stroke(p, ink(p, n), touch);
+    await step(p, 450, "snap", n);
+    await step(p, 1000, "reveal", n);
   }
   if (n === 4 && !touch) {
     await step(p, 2450, "reveal", n);
@@ -447,8 +567,8 @@ async function play(p, n, touch = false) {
       assert.equal(await p.textContent("#jWhisper"), "行动系统 · 离线");
     if (!touch) await frame(p, "done-" + n);
     // No manual chapter selection: the repair leads directly to the next stage.
-    if (n === 2) await step(p, 2450, "done", 2);
-    await until(p, "observe", n + 1, n === 2 ? 1000 : 5000);
+    if (direct) await step(p, n === 3 ? 1250 : 2750, "done", n);
+    await until(p, "observe", n + 1, direct ? 500 : 5000);
     assert.equal(await p.locator("#jNext").count(), 0);
     return;
   }
@@ -597,6 +717,12 @@ async function exploreRoom(b) {
   assert.equal(await p.getAttribute("#journey", "data-found"), "false");
   const edges = await roomEdges(p);
   assert(edges.some((value) => value > 40), "room edges visible");
+  async function checkLockedRoom(message) {
+    const current = await roomEdges(p);
+    assert.equal(current.length, edges.length, message);
+    // Before the reveal, screen grain adds at most six levels per pixel.
+    assert(current.every((v, i) => Math.abs(v - edges[i]) <= 6), message);
+  }
   const radius = 74;
   const corners = [
     [-1, 0],
@@ -609,7 +735,7 @@ async function exploreRoom(b) {
   await step(p, 32, "draw", 2);
   await p.mouse.move(...corners[1]);
   await step(p, 120, "draw", 2);
-  assert.deepEqual(await roomEdges(p), edges, "drawing keeps the room visible");
+  await checkLockedRoom("drawing keeps the room visible");
   await frame(p, "explore-draw");
   await p.dispatchEvent("#field", "wheel", {
     deltaY: -300,
@@ -618,7 +744,7 @@ async function exploreRoom(b) {
   });
   await p.keyboard.press("0");
   await step(p, 80, "draw", 2);
-  assert.deepEqual(await roomEdges(p), edges, "wheel and reset locked during ink");
+  await checkLockedRoom("wheel and reset locked during ink");
   for (const pt of [corners[2], corners[3], corners[0]]) await p.mouse.move(...pt);
   await step(p, 0, "draw", 2);
   await p.mouse.up();
@@ -697,6 +823,15 @@ async function verify(b) {
       assert.equal(outside, 0, `zoomed view bleeds outside padding ${n}`);
     }
     assert.equal(await p.locator("#jEye, #jNext").count(), 0);
+    if (n === 3) {
+      // No discovery tap or minimum exposure is required to score the wave.
+      await p.keyboard.press("0");
+      await step(p, 400, "observe", 3);
+      const { samples } = await television(p);
+      assert(samples >= 1 && samples < 10, `fresh exposure: ${samples}`);
+      await stroke(p, ink(p, 3).reverse(), false, 3);
+      await step(p, 0, "snap", 3);
+    }
     await p.close();
   }
   if (process.argv.includes("--handbook")) {

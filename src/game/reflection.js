@@ -1,34 +1,37 @@
 // The room camera owns pointer capture, including a second finger taking
 // over the gesture. Do not reset it while the pen is down or being cancelled.
-let waterSpeed, refraction, releasePoint, moved, tap, tapTime;
+const directInk = () => stage === 2 || stage === 3;
+let worldSpeed, refraction, releasePoint, moved, tap, tapTime;
 const normalLabel = canvas.getAttribute("aria-label");
-function resetReflection() {
-  waterSpeed = 1;
+function resetRoomInk() {
+  worldSpeed = 1;
   refraction = releasePoint = tap = null;
   tapTime = -100;
   canvas.setAttribute(
     "aria-label",
     stage === 2
       ? "左键或单指沿着碎玻璃和倒影一笔画回起点。滚轮或双指缩放，放大后按住右键或双指平移，按 0 恢复全景。"
-      : normalLabel,
+      : stage === 3
+        ? "把电视留在画面中，停稳视野等待雪花退去。沿双峰波形从任一端用左键或单指画一笔。滚轮或双指缩放，右键或双指平移。"
+        : normalLabel,
   );
 }
-function waterTime(dt) {
+function advanceWorld(dt) {
   const target = ["draw", "snap", "reveal"].includes(phase) ? 0.2 : 1;
   const blend = 1 - Math.exp(-dt / 0.105);
-  clock += target * dt + (waterSpeed - target) * 0.105 * blend;
-  waterSpeed += (target - waterSpeed) * blend;
+  clock += target * dt + (worldSpeed - target) * 0.105 * blend;
+  worldSpeed += (target - worldSpeed) * blend;
 }
-function waterPhase(next) {
+function penPhase(next) {
   phase = panel.dataset.phase = next;
   since = now();
   hover = null;
   clearTrail();
 }
-const waterPen = {
-  ready: () => stage === 2 && phase === "observe" && !!vision,
+const roomPen = {
+  ready: () => directInk() && phase === "observe" && !!vision,
   start(p) {
-    waterPhase("draw");
+    penPhase("draw");
     path = [unit(p)];
     tapTime = lastFail = -100;
     moved = false;
@@ -40,10 +43,10 @@ const waterPen = {
   },
   cancel() {
     path = [];
-    if (phase === "draw") waterPhase("observe");
+    if (phase === "draw") penPhase("observe");
   },
-  end(p, e) {
-    waterPen.move(p);
+  end(p) {
+    roomPen.move(p);
     const stop = unit(p);
     if (!moved) {
       tap = stop;
@@ -51,8 +54,8 @@ const waterPen = {
       path = [];
     } else {
       if (distance(stop, path.at(-1)) > 0) path.push(stop);
-      // Score against the undisturbed mirror regardless of the current crest.
-      paired = fitShape(2, path);
+      // Distortion and snow never alter the target or gate a valid stroke.
+      paired = fitShape(stage, path);
       if (paired) {
         releasePoint = roomFrame.local(p);
         transition("snap");
@@ -61,23 +64,9 @@ const waterPen = {
       failures++;
       lastFail = now();
     }
-    waterPhase("observe");
-    if (e.pointerType !== "touch" && roomFrame.contains(p)) hover = stop;
+    penPhase("observe");
   },
 };
-function waterHover(e) {
-  if (
-    phase !== "observe" ||
-    explore.busy() ||
-    e.buttons ||
-    e.pointerType === "touch"
-  )
-    return;
-  const p = at(e);
-  hover = roomFrame.contains(p) ? unit(p) : null;
-  if (hover) emit(p[0] - origin[0], p[1] - origin[1], now());
-  else clearTrail();
-}
 // Sweep only the real glass, leaving the fourth corner for the player to infer.
 function breatheOnGlass(t) {
   const fade = phase === "snap" ? 1 - ease((t - since) / 0.6) : 1;
@@ -97,7 +86,7 @@ function breatheOnGlass(t) {
   }
   g.restore();
 }
-function waterInk(t) {
+function drawRoomInk(t) {
   const down = phase === "draw";
   const elapsed = t - lastFail;
   g.save();
@@ -111,16 +100,16 @@ function waterInk(t) {
       13,
       0.52 * (1 - ease((t - tapTime) / 0.4)),
     );
-  if (!down && failures > 1 && elapsed < 4 && !reduced()) {
+  if (stage === 2 && !down && failures > 1 && elapsed < 4 && !reduced()) {
     // A missed loop gets a fleeting glimmer along the reflected edge only.
     const i = 120 + Math.floor(98 * ((elapsed / 2) % 1));
     trace(i, i + 21, 0.68 * ease(elapsed / 0.65) * ease(4 - elapsed), t);
   }
   line(path, 0, down ? 1 : (1 - ease(elapsed / 0.82)) ** 2);
-  if (down || !explore.busy()) brush(t, down ? path.at(-1) : hover, down);
+  if (down) brush(t, path.at(-1), true);
   g.restore();
 }
-function waterSnap(age) {
+function roomSnap(age) {
   function ink(points, alpha = 1) {
     g.save();
     g.translate(...origin);
@@ -130,16 +119,31 @@ function waterSnap(age) {
   }
   repair(age, g, light, paired, unit(roomFrame.point(releasePoint)), px, ink);
 }
-function restoreLight(progress) {
+function restoreVision(progress) {
   refraction ??= createRefraction(
     g,
-    scene.edges,
+    stage === 2 ? scene.edges : vision.gray,
     vision.gray,
     roomFrame,
     releasePoint,
   );
-  const shown = refraction.draw(progress);
-  waterDetail(g, roomFrame, clock, null, shown([649, 516]));
+  if (stage === 2) {
+    let crest;
+    const shown = refraction.draw(progress, (front) => { crest = front; });
+    waterDetail(g, roomFrame, clock, null, shown([649, 516]));
+    sensorNoise(g, roomFrame, frameTime, faintGrain, { front: crest, behind: 1 });
+  } else {
+    refraction.draw(progress, (front) => {
+      g.save();
+      g.translate(roomFrame.x, roomFrame.y);
+      g.scale(roomFrame.s, roomFrame.s);
+      drawDew(g, 3.65, 1);
+      receiver.sample(clock, true);
+      monitor();
+      sensorNoise(g, roomFrame, frameTime, 1, { front });
+      g.restore();
+    });
+  }
   if (!reduced() && progress < 0.1) {
     const k = ease(progress * 10);
     light("core", ...roomFrame.point(releasePoint), 8 + 16 * k, 1 - k);

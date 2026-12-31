@@ -23,6 +23,7 @@ function inRoom(layer, paint) {
   g.clip();
   g.drawImage(layer, 0, 0);
   if (stage >= 3) drawDew(g, 3.65, layer === scene.edges ? 0 : 1);
+  if (stage >= 4 && receiver && layer !== scene.edges) monitor();
   g.lineJoin = g.lineCap = "round";
   paint();
   g.restore();
@@ -40,61 +41,114 @@ function ellipse(x, y, a, b, color) {
   g.fillStyle = color;
   g.fill();
 }
-// Generate independent sensor reads of one stable CRT trace. A rolling mean in
-// display coordinates rejects changing snow; unattended static stays noisy.
+// The receiver samples the ENTIRE glass, including its stable double crest.
+// Keep unclipped readings in a ring: clipping the noisy frames before averaging
+// would bias dark and bright pixels toward the same gray.
 function createReceiver() {
   const W = 264,
-    H = 122,
-    screen = surface(W, H),
+    H = 200,
+    limit = 46;
+  const screen = surface(W, H),
     ctx = screen.getContext("2d");
-  const base = ctx.createImageData(W, H),
-    samples = [],
-    sum = new Float32Array(W * H);
+  const frame = ctx.createImageData(W, H);
+  const sum = new Float32Array(W * H);
+  const samples = Array.from(
+    { length: limit },
+    () => new Float32Array(sum.length),
+  );
   const signal = Float32Array.from(sum, (_, i) => {
     const x = i % W,
-      y = Math.floor(i / W),
-      delta = y - H / 2 + 46.8 * sin((3 * PI * (x - 12)) / 240);
+      y = Math.floor(i / W);
+    const d = y - H / 2 + 46.8 * sin((3 * PI * (x - 12)) / 240);
     return x >= 12 && x <= 252
-      ? 125 * Math.exp((-delta * delta) / 4) +
-          39 * Math.exp((-delta * delta) / 70)
+      ? 112 * Math.exp((-d * d) / 5) + 34 * Math.exp((-d * d) / 78)
       : 0;
   });
-  let last = -1,
-    capacity = 1;
-  function sample(t, quiet) {
-    if (t - last < 1 / 17 && !reduced()) return;
-    if (reduced() && last >= 0) return;
-    capacity = quiet
-      ? Math.min(46, capacity + Math.min(2, (t - last) * 16))
-      : Math.max(1, capacity - 2);
-    last = t;
-    const count = reduced() ? 25 : 1;
-    for (let j = 0; j < count; j++) {
-      const read = new Float32Array(sum.length);
-      samples.push(read);
-      for (let i = 0; i < sum.length; i++) {
-        read[i] = signal[i] + 390 * (Math.random() - 0.5);
-        sum[i] += read[i];
-      }
-    }
-    while (samples.length > (reduced() ? 25 : Math.floor(capacity))) {
-      const first = samples.shift();
-      for (let i = 0; i < sum.length; i++) sum[i] -= first[i];
-    }
-    for (let i = 0; i < sum.length; i++) {
-      const v = 52 + sum[i] / samples.length;
-      base.data[i * 4] = base.data[i * 4 + 1] = base.data[i * 4 + 2] = v;
-      base.data[i * 4 + 3] = 255;
-    }
-    ctx.putImageData(base, 0, 0);
+  let first = 0,
+    count = 0,
+    stamp = -1,
+    settled = 0,
+    movingUntil = -1;
+  let spill = 0;
+  let anchor = roomFrame;
+  function move(view) {
+    const a = anchor.point(props[3]),
+      b = view.point(props[3]);
+    // Even a zoom centred exactly on the CRT changes the sensor footprint.
+    if (distance(a, b) + 115 * abs(anchor.s - view.s) < 1.2) return;
+    anchor = view;
+    movingUntil = clock + 0.35;
   }
-  return { screen, sample };
+  function read(capacity) {
+    while (count >= capacity) {
+      const oldest = samples[first];
+      for (let i = 0; i < sum.length; i++) sum[i] -= oldest[i];
+      first = (first + 1) % limit;
+      count--;
+    }
+    const latest = samples[(first + count) % limit];
+    for (let i = 0; i < sum.length; i++) {
+      latest[i] = signal[i] + 580 * (Math.random() - 0.5);
+      sum[i] += latest[i];
+    }
+    count++;
+  }
+  function sample(t, solved = false, preview = false) {
+    const rate = noiseRate;
+    const next = noiseFrame(t);
+    const steps = stamp < 0 ? 1 : Math.min(4 * rate, next - stamp);
+    if (steps <= 0 && (!solved || count === limit)) return;
+    stamp = next;
+    // A partly cropped screen still receives a signal when its centre leaves view.
+    const [x, y] = roomFrame.point(props[3]);
+    const [left, top, width, height] = roomFrame.frame;
+    const visible =
+      abs(x - left - width / 2) < width / 2 + 57.5 * roomFrame.s &&
+      abs(y - top - height / 2) < height / 2 + 43.5 * roomFrame.s;
+    for (let j = steps - 1; j >= 0; j--) {
+      const steady = !preview && visible && t - j / rate >= movingUntil;
+      settled = solved
+        ? 3.5
+        : Math.min(3.5, Math.max(0, settled + (steady ? 1 : -11) / rate));
+      const capacity = 1 + Math.floor(45 * clamp((settled - 0.5) / 3));
+      read(capacity);
+    }
+    if (solved && count < limit) {
+      while (count < limit) read(limit);
+      settled = 3.5;
+    }
+    if (stage === 3) panel.dataset.samples = count;
+    // Estimate the stable trace separately from the display's live snow.
+    // A uniform +/-290 reading has std dev 290/sqrt(3); suppress fluctuations
+    // below two standard errors of the current rolling mean.
+    const floor = (2 * 290) / Math.sqrt(3 * count);
+    const gain = 1.65 * ease(settled / 3.5);
+    for (let i = 0; i < sum.length; i++) {
+      const v = 22 + gain * Math.max(0, sum[i] / count - floor);
+      frame.data[i * 4] = frame.data[i * 4 + 1] = frame.data[i * 4 + 2] = v;
+      frame.data[i * 4 + 3] = 255;
+    }
+    let luminance = 0;
+    for (let i = 0; i < sum.length; i += 379) luminance += frame.data[i * 4];
+    spill = clamp(luminance / (75 * Math.ceil(sum.length / 379)));
+    ctx.putImageData(frame, 0, 0);
+  }
+  return {
+    screen,
+    sample,
+    move,
+    get spill() {
+      return spill;
+    },
+  };
 }
 let receiver,
   tracker,
   flightPoints = [];
 function resetClues() {
-  receiver = stage === 3 ? createReceiver() : null;
+  delete panel.dataset.samples;
+  if (stage === 3) receiver = createReceiver();
+  else if (stage < 3) receiver = null;
   panel.dataset.stored = "0";
 }
 function plantAt(t, color, bloom = 0, covered = false) {
@@ -107,13 +161,15 @@ function observe(t) {
     case 2:
       g.drawImage(scene.edges, ...roomFrame.rect);
       waterDetail(g, roomFrame, clock, scene.edges);
+      sensorNoise(g, roomFrame, frameTime, faintGrain);
       breatheOnGlass(t);
       break;
     case 3:
       inRoom(vision.gray, () => {
-        vision.noise(time, 0.74, 1440, 900);
-        receiver.sample(t, foundAt !== null);
-        monitor(false, focus);
+        receiver.sample(clock);
+        monitor();
+        // Sensor noise belongs to the entire image, including the CRT glass.
+        sensorNoise(g, roomFrame, frameTime, 1);
       });
       break;
     case 4:
@@ -160,13 +216,23 @@ function reward(a) {
       g.save();
       g.translate(roomFrame.x, roomFrame.y);
       g.scale(roomFrame.s, roomFrame.s);
-      vision.noise(clock, 0.74 * ease((a - durations[2] - 1.4) / 1.6), 1440, 900);
+      const snow = ease((a - durations[2] - 1.4) / 1.6);
+      if (snow > 0) {
+        receiver ??= createReceiver();
+        receiver.sample(clock, false, true);
+        g.save();
+        g.globalAlpha = snow;
+        monitor();
+        g.restore();
+      }
       g.restore();
+      sensorNoise(g, roomFrame, frameTime, 1);
       break;
     case 3:
       inRoom(vision.gray, () => {
         plantAt(t, 0, 0, true);
-        monitor(true, 1);
+        receiver.sample(clock, true);
+        monitor();
       });
       break;
     case 4:

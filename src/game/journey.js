@@ -29,7 +29,7 @@ function mountJourney() {
     phase,
     since,
     clock = 0,
-    previous = 0,
+    frameTime = 0,
     vision,
     mirror;
   let holdTimer = null,
@@ -46,7 +46,7 @@ function mountJourney() {
     modeAt,
     foundAt,
     endingAt;
-  // A lead must be noticed in the room before it can leave an afterimage.
+  // Only chapters 4–7 still require discovery before drawing an afterimage.
   const ready = () => (stage === 6 ? stored === 7 : foundAt !== null);
   const attention = () =>
     foundAt === null ? 0 : reduced() ? 1 : ease((now() - foundAt) / 0.65);
@@ -66,7 +66,7 @@ function mountJourney() {
     null,
     null,
     null,
-    [397, 531, 105, 76],
+    null,
     [1080, 611, 100, 105],
     null,
     null,
@@ -140,9 +140,10 @@ function mountJourney() {
     enabled: () =>
       panel.open && (phase === "observe" || (phase === "done" && stage !== 7)),
     update: (view) => {
+      if (stage === 3 && phase === "observe") receiver?.move(view);
       roomFrame = view;
       align();
-      if (stage === 2) {
+      if (directInk()) {
         hover = null;
         clearTrail();
         refraction = null;
@@ -153,9 +154,10 @@ function mountJourney() {
         if (phase !== "draw" && phase !== "closing") flightPoints = [];
       }
     },
-    pen: waterPen,
+    cursor: roomCursor(directInk, emit, clearTrail),
+    pen: roomPen,
     release: (p) => {
-      if (stage !== 2 && phase === "observe") remember(now(), p);
+      if (!directInk() && phase === "observe") remember(now(), p);
     },
   });
   function cancelHold() {
@@ -252,7 +254,7 @@ function mountJourney() {
     mirror = null;
     paired = null;
     clock = n === 2 ? elapsed : 0;
-    resetReflection();
+    resetRoomInk();
     lastFail = -99;
     panel.dataset.stage = stage;
     panel.setAttribute("aria-label", titles[stage]);
@@ -274,7 +276,7 @@ function mountJourney() {
     }
     if (!scene) scene = roomLayers(image);
     if (!vision) vision = createVision(image);
-    previous = modeAt = since = now();
+    frameTime = modeAt = since = now();
     tick();
   }
   function stop() {
@@ -326,7 +328,7 @@ function mountJourney() {
   });
   window.addEventListener("resize", resize);
   canvas.onpointerdown = (e) => {
-    if (stage === 2) return;
+    if (directInk()) return;
     if (
       e.button !== 0 ||
       id !== null ||
@@ -352,7 +354,7 @@ function mountJourney() {
     }
   };
   canvas.onpointermove = (e) => {
-    if (stage === 2) return waterHover(e);
+    if (directInk()) return;
     if (id !== null && id !== e.pointerId) return;
     const p = at(e);
     if (holdTimer !== null) {
@@ -457,7 +459,7 @@ function mountJourney() {
       null,
       null,
       [],
-      [0, 240],
+      [],
       [0, 120],
       [0],
       [],
@@ -490,7 +492,6 @@ function mountJourney() {
       light("hot", a * R, b * R, Math.min(6, R * 0.06), 0.9);
     }
     if (id === null) {
-      if (stage === 3 && more) anchors.push(40, 120, 200);
       if (stage === 4 && more) trace(124, 236, 0.54, f);
       if (stage === 5 && more) anchors.push(60, 180);
       if (stage === 7 && more) anchors.push(32, 98, 142, 208);
@@ -519,7 +520,7 @@ function mountJourney() {
       "",
       "",
       "",
-      "记住两座峰之间的低谷。",
+      "",
       "沿着叶缘，回到叶尖。",
       "再越过一次交点。",
       "从外向内，让三段相接。",
@@ -558,7 +559,7 @@ function mountJourney() {
         alpha,
       );
   }
-  const durations = [0, 0, waveDuration, 2.9, 12.8, 4.1, 4.8, 7.6];
+  const durations = [0, 0, waveDuration, waveDuration, 12.8, 4.1, 4.8, 7.6];
   // The repaired room rests briefly, then the next organ comes online without
   // asking the player to select a chapter.
   const rests = [0, 0, 3, 1.5, 2.4, 2, 2.4, 0];
@@ -566,9 +567,9 @@ function mountJourney() {
     if (!panel.open) return;
     const t = now(),
       age = t - since,
-      dt = Math.min(0.12, t - previous);
-    previous = t;
-    if (stage === 2) waterTime(dt);
+      dt = Math.min(stage === 3 ? 3.6 : 0.12, t - frameTime);
+    frameTime = t;
+    if (directInk()) advanceWorld(dt);
     else if (phase === "observe") clock += dt;
     g.fillStyle = "#000";
     g.fillRect(0, 0, w, h);
@@ -581,7 +582,7 @@ function mountJourney() {
     switch (phase) {
       case "observe":
         observe(t);
-        if (stage === 2) waterInk(t);
+        if (directInk()) drawRoomInk(t);
         else notice(t);
         break;
       case "closing":
@@ -593,9 +594,9 @@ function mountJourney() {
         if (age >= (reduced() ? 0.11 : 0.56)) transition("observe");
         break;
       case "draw":
-        if (stage === 2) {
+        if (directInk()) {
           observe(t);
-          waterInk(t);
+          drawRoomInk(t);
           break;
         }
         inner(t, age);
@@ -609,17 +610,17 @@ function mountJourney() {
           transition("opening");
         break;
       case "snap":
-        if (stage === 2) {
+        if (directInk()) {
           observe(t);
-          waterSnap(age);
+          roomSnap(age);
         } else snap(age);
-        if (age >= (stage === 2 ? snapDuration : 1.36)) transition("reveal");
+        if (age >= (directInk() ? snapDuration : 1.36)) transition("reveal");
         break;
       case "reveal": {
         const end = durations[stage];
         const a = reduced() ? (age * end) / 1.5 : age;
-        if (stage === 2) {
-          restoreLight(clamp(a / end));
+        if (directInk()) {
+          restoreVision(clamp(a / end));
           if (a >= end) refraction = null;
         } else aperture(ease(age / (reduced() ? 0.14 : 1.08)), () => reward(a));
         if (a >= end) transition(stage === 7 ? "mirror" : "done");
@@ -650,6 +651,7 @@ function mountJourney() {
         if (age > 7.5) transition("done");
         break;
     }
+    if (directInk() && phase !== "draw") brush(t, roomPointer, false, 1);
     g.restore();
     frame = requestAnimationFrame(tick);
   }

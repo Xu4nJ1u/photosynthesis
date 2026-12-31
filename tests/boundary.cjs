@@ -260,6 +260,14 @@ async function draw(p, list, touch = false, wobble = 0, hold = false) {
   for (const pt of pts.slice(1)) await p.mouse.move(...pt);
   if (!hold) await p.mouse.up();
 }
+// Screen blending adds 0–6 levels to each RGB channel, leaving alpha unchanged.
+const grainLimit = 6;
+function sameRoom(actual, expected) {
+  assert.equal(actual.length, expected.length);
+  return actual.every((v, i) =>
+    i % 4 === 3 ? v === expected[i] : Math.abs(v - expected[i]) <= grainLimit,
+  );
+}
 async function center(p, r = 5) {
   return p.locator("#boundaryView").evaluate((c, r) => {
     const ctx = c.getContext("2d");
@@ -393,7 +401,7 @@ async function desktop(b) {
   );
   const points = projectedLamps(p);
   await step(p, 1200, "observe");
-  assert.deepEqual(await center(p, 17), initial, "等待时镜头发生变化");
+  assert(sameRoom(await center(p, 17), initial), "等待时镜头发生变化");
   await snap("02   日光掠过玻璃 · 镜头静止");
   await step(p, 720, "observe");
   await snap("03   一颗种子从画外飘来");
@@ -412,8 +420,8 @@ async function desktop(b) {
   await step(p, 260, "draw");
   await snap("06   日光放慢 · 余光散开");
   const soft = await center(p, 17);
-  assert.deepEqual(soft, initial, "绘制时应保留原来的柔焦房间");
-  assert(soft.some((v, i) => i % 4 === 0 && v > 5), "绘制背景为黑色");
+  assert(sameRoom(soft, initial), "绘制时应保留原来的柔焦房间");
+  assert(soft.some((v, i) => i % 4 === 0 && v > grainLimit), "绘制背景为黑色");
   await step(p, 840, "draw");
   checkLamps(await readLamps(p, false), points);
   await snap("07   金色光点留在原位");
@@ -440,7 +448,7 @@ async function desktop(b) {
   await snap("11   吸附完成 · 保留柔焦背景");
   await step(p, 561, "snap");
   await ripple(p, reverse, snap);
-  assert.notDeepEqual(initial, await center(p, 17));
+  assert(!sameRoom(await center(p, 17), initial), "边缘图应与柔焦背景不同");
   await step(p, 1350, "edges");
   await snap("14   同一位置 · 恢复边缘感知");
   // Chapter 1 no longer carries a Morse lamp or letter on the workbench.
@@ -523,17 +531,17 @@ async function player(b) {
     return { read, base: read() };
   });
   const seedPixels = () =>
-    seedRegion.evaluate(({ read, base }) => {
+    seedRegion.evaluate(({ read, base }, limit) => {
       const d = read();
       let x = 0,
         n = 0;
       for (let i = 0; i < d.length; i += 4)
-        if (d[i + 2] > base[i + 2] + 5) {
+        if (d[i + 2] > base[i + 2] + limit) {
           x += 700 + ((i / 4) % 420);
           n++;
         }
       return { x: n ? x / n : 0, n };
-    });
+    }, grainLimit);
   await step(p, 1400, "observe");
   assert.equal((await seedPixels()).n, 0);
   await p.mouse.move(...pts[0]);
@@ -582,6 +590,21 @@ async function player(b) {
   await finish(p, 260 + 860 + 2 * 32, pts);
   await p.mouse.click(...project(p, [454, 540]));
   assert(await p.isHidden("#lightLetter"));
+  // Keep the pointer still on the dark left wall through the first drop and handoff.
+  const cursor = [56, 192];
+  const blueAtCursor = (selector) => p.locator(selector).evaluate((c, [x, y]) => {
+    const data = c.getContext("2d").getImageData(x - 2, y - 2, 5, 5).data;
+    let sum = 0;
+    for (let i = 0; i < data.length; i += 4) sum += data[i + 2] - data[i];
+    return sum / 25;
+  }, cursor);
+  const background = await blueAtCursor("#boundaryView");
+  await p.mouse.move(...cursor);
+  await step(p, 2500, "edges");
+  assert(
+    (await blueAtCursor("#boundaryView")) > background + 20,
+    "叶尖滴水时小蓝点应保持可见",
+  );
   for (let i = 0; i < 60 && !(await p.isHidden("#boundary")); i++) {
     await p.clock.fastForward(300);
     await p.clock.runFor(32);
@@ -589,6 +612,10 @@ async function player(b) {
   assert(await p.isHidden("#boundary"));
   assert.equal(await p.getAttribute("#journey", "data-stage"), "2");
   assert.equal(await p.getAttribute("#journey", "data-phase"), "observe");
+  assert(
+    (await blueAtCursor("#field")) > background + 20,
+    "第二章开场时小蓝点应留在原位",
+  );
   console.log("发布版离线通关、第一章无彩蛋入口、自动衔接第二章通过。种子像素测量", {
     entry,
     mid,

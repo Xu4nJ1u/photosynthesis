@@ -21,7 +21,8 @@ let w,
   since,
   id = null,
   stroke = [],
-  hover,
+  // CSS pixels shared by both room canvases, independent of stroke and zoom.
+  roomPointer = null,
   match,
   miss,
   failedAt,
@@ -56,6 +57,7 @@ function advanceSun(t) {
 /*BRUSH*/
 /*STROKE*/
 /*REFRACTION*/
+/*NOISE*/
 /*ROUTE*/
 /*GLASS*/
 /*SHARD*/
@@ -65,11 +67,21 @@ function advanceSun(t) {
 /*MORSE*/
 
 /*VIEWPORT*/
+function roomCursor(active, emit, clearTrail) {
+  return {
+    active,
+    update(p, trail) {
+      roomPointer = p;
+      if (p && trail) emit(...p, now());
+      else clearTrail();
+    },
+  };
+}
 const camera = roomCamera(pad, {
+  cursor: roomCursor(() => true, emit, clearTrail),
   enabled: () => dlg.open && (phase === "observe" || phase === "edges"),
   update: (next) => {
     view = next;
-    hover = null;
     clearTrail();
   },
   pen: {
@@ -85,7 +97,6 @@ const local = (p) => view.local(p);
 const letter = el("lightLetter");
 function resetInput() {
   id = null;
-  hover = null;
   clearTrail();
 }
 function resize(pose) {
@@ -220,7 +231,7 @@ function cancelInk() {
   if (dragged) seedStart = now();
   enter("observe");
 }
-function endInk(p, e) {
+function endInk(p) {
   moveInk(p);
   const end = local(p);
   if (!dragged) {
@@ -240,26 +251,7 @@ function endInk(p, e) {
     failedAt = seedStart = now();
   }
   enter("observe");
-  if (e.pointerType !== "touch" && view.contains(p)) hover = p;
 }
-pad.onpointermove = (e) => {
-  if (
-    phase !== "observe" ||
-    e.pointerType === "touch" ||
-    camera.busy() ||
-    e.buttons
-  )
-    return;
-  const rect = pad.getBoundingClientRect();
-  const p = [e.clientX - rect.left, e.clientY - rect.top];
-  hover = view.contains(p) ? p : null;
-  if (hover) emit(...p, now());
-  else clearTrail();
-};
-pad.onpointerleave = pad.onblur = () => {
-  hover = null;
-  clearTrail();
-};
 
 function room(layer) {
   g.drawImage(layer, ...view.rect);
@@ -295,7 +287,7 @@ function drawFocus(t, age) {
   const elapsed = t - failedAt,
     down = id !== null,
     slow = miss > 0;
-  const cursor = down ? screen(stroke.at(-1)) : hover;
+  const cursor = down ? screen(stroke.at(-1)) : roomPointer;
   const reverse =
     down && distance(stroke[0], lamps[3]) < distance(stroke[0], lamps[0]);
   const start = reverse ? 3 : 0,
@@ -353,7 +345,7 @@ function drawFocus(t, age) {
       12,
       0.48 * (1 - ease((t - tapAt) / 0.4)),
     );
-  if (!camera.busy() || down) brush(t, cursor && cursor.map((n) => n / R));
+  if (down) brush(t, cursor, true, 1);
   if (down) ink(stroke);
   else if (elapsed < 0.82) {
     const f = ease(elapsed / 0.82);
@@ -467,7 +459,9 @@ function tick() {
         break;
       }
     }
+  if (scene) sensorNoise(g, view, t, faintGrain);
   if (phase === "observe" || phase === "draw" || released) seedLight(t);
+  if (phase !== "draw") brush(t, roomPointer, false, 1);
   g.restore();
   frame = requestAnimationFrame(tick);
 }

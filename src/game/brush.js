@@ -66,10 +66,10 @@ function emit(px, py, t) {
   }
   source = [px, py, t];
 }
-function brush(t, cursor, drawing = id !== null) {
+function brush(t, cursor, drawing = id !== null, scale = R) {
   if (!cursor) return;
-  const x = cursor[0] * R,
-    y = cursor[1] * R;
+  const x = cursor[0] * scale,
+    y = cursor[1] * scale;
   g.save();
   g.globalCompositeOperation = "lighter";
   if (!drawing) {
