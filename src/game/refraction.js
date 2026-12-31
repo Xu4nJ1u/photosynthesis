@@ -30,7 +30,7 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
     return ctx.getImageData(0, 0, w, h).data;
   }
   const before = sample(beforeLayer),
-    after = sample(afterLayer);
+    after = beforeLayer === afterLayer ? before : sample(afterLayer);
   const frame = ctx.createImageData(w, h),
     out = frame.data;
   const clearPixels = new Uint32Array(after.buffer);
@@ -69,7 +69,7 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
       (img[j] + fx * (img[j + 4] - img[j])) * fy
     );
   }
-  function draw(progress) {
+  function draw(progress, paintFront) {
     const still = reduced();
     const front = (far + 3 * pitch) * progress * (1.32 - 0.32 * progress);
     const power = still
@@ -125,6 +125,14 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
     }
     ctx.putImageData(frame, 0, 0);
     g.drawImage(buffer, left, top, width, height);
+    if (paintFront) {
+      const roomScale = scale * view.s;
+      paintFront({
+        center: release,
+        radius: Math.max(0, front - 0.55 * pitch) / roomScale,
+        width: (1.12 * pitch) / roomScale,
+      });
+    }
     // Dynamic details can follow the same front without freezing their clock.
     return (p) =>
       ease(

@@ -74,7 +74,7 @@ function roomView(width, height, pose = {}) {
 
 // A gesture belongs to one tool until the last pointer lifts. A second
 // finger takes over a tentative stroke without submitting it for scoring.
-function roomCamera(canvas, { enabled, update, release, pen }) {
+function roomCamera(canvas, { enabled, update, release, pen, cursor }) {
   const panel = canvas.closest("dialog");
   const fingers = new Map();
   let view,
@@ -90,8 +90,27 @@ function roomCamera(canvas, { enabled, update, release, pen }) {
     return [e.clientX - rect.left, e.clientY - rect.top];
   };
   const length = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  // The camera can be locked while the pointer is still free to move.
+  if (cursor) {
+    const track = (e) => {
+      if (!panel.open || !cursor.active() || !view) return;
+      const p = point(e);
+      cursor.update(e.pointerType !== "touch" && view.contains(p) ? p : null,
+        e.type === "pointermove" && !e.buttons);
+    };
+    for (const name of ["pointerenter", "pointerdown", "pointermove", "pointerup"])
+      canvas.addEventListener(name, track);
+    const hide = () => {
+      // Closing one chapter can send a late leave after the next canvas opens.
+      if (panel.open && cursor.active()) cursor.update(null);
+    };
+    canvas.addEventListener("pointerleave", hide);
+    canvas.addEventListener("pointercancel", hide);
+    window.addEventListener("blur", hide);
+  }
   function display() {
-    canvas.style.cursor = tool === "pan" && view.zoom > 1 ? "grabbing" : "";
+    canvas.style.cursor = tool === "pan" && view.zoom > 1 && !cursor?.active()
+      ? "grabbing" : "";
   }
   function apply(pose) {
     view = roomView(w, h, pose);
@@ -932,10 +951,10 @@ function emit(px, py, t) {
   }
   source = [px, py, t];
 }
-function brush(t, cursor, drawing = id !== null) {
+function brush(t, cursor, drawing = id !== null, scale = R) {
   if (!cursor) return;
-  const x = cursor[0] * R,
-    y = cursor[1] * R;
+  const x = cursor[0] * scale,
+    y = cursor[1] * scale;
   g.save();
   g.globalCompositeOperation = "lighter";
   if (!drawing) {
@@ -1429,7 +1448,8 @@ if(standalone)init();
     text-align: center;
     white-space: normal;
   }
-  #journey[data-stage="2"][data-phase="observe"] #field,
+  #journey[data-stage="2"] #field,
+  #journey[data-stage="3"] #field,
   #journey[data-phase="draw"] #field {
     cursor: none;
   }
@@ -1579,7 +1599,8 @@ let w,
   since,
   id = null,
   stroke = [],
-  hover,
+  // CSS pixels shared by both room canvases, independent of stroke and zoom.
+  roomPointer = null,
   match,
   miss,
   failedAt,
@@ -1679,10 +1700,10 @@ function emit(px, py, t) {
   }
   source = [px, py, t];
 }
-function brush(t, cursor, drawing = id !== null) {
+function brush(t, cursor, drawing = id !== null, scale = R) {
   if (!cursor) return;
-  const x = cursor[0] * R,
-    y = cursor[1] * R;
+  const x = cursor[0] * scale,
+    y = cursor[1] * scale;
   g.save();
   g.globalCompositeOperation = "lighter";
   if (!drawing) {
@@ -1777,7 +1798,7 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
     return ctx.getImageData(0, 0, w, h).data;
   }
   const before = sample(beforeLayer),
-    after = sample(afterLayer);
+    after = beforeLayer === afterLayer ? before : sample(afterLayer);
   const frame = ctx.createImageData(w, h),
     out = frame.data;
   const clearPixels = new Uint32Array(after.buffer);
@@ -1816,7 +1837,7 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
       (img[j] + fx * (img[j + 4] - img[j])) * fy
     );
   }
-  function draw(progress) {
+  function draw(progress, paintFront) {
     const still = reduced();
     const front = (far + 3 * pitch) * progress * (1.32 - 0.32 * progress);
     const power = still
@@ -1872,6 +1893,14 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
     }
     ctx.putImageData(frame, 0, 0);
     g.drawImage(buffer, left, top, width, height);
+    if (paintFront) {
+      const roomScale = scale * view.s;
+      paintFront({
+        center: release,
+        radius: Math.max(0, front - 0.55 * pitch) / roomScale,
+        width: (1.12 * pitch) / roomScale,
+      });
+    }
     // Dynamic details can follow the same front without freezing their clock.
     return (p) =>
       ease(
@@ -1880,6 +1909,74 @@ function createRefraction(g, beforeLayer, afterLayer, view, release) {
       );
   }
   return { draw };
+}
+
+// The same sensor is in use from Boundary onward. Only the signal level
+// changes; a camera gesture never resizes the dots or resets their phase.
+const faintGrain = 0.1;
+const noiseRate = 24;
+const noiseFrame = (t) => Math.floor(t * noiseRate);
+let grainPattern;
+function makeGrain(ctx) {
+  const tile = document.createElement("canvas");
+  tile.width = 359;
+  tile.height = 263;
+  const buffer = tile.getContext("2d");
+  const data = buffer.createImageData(tile.width, tile.height);
+  let seed = 2179;
+  for (let i = 0; i < data.data.length; i += 4) {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    const value = 255 * (seed / 4294967296) ** 1.65;
+    data.data[i] = data.data[i + 1] = data.data[i + 2] = value;
+    data.data[i + 3] = 255;
+  }
+  buffer.putImageData(data, 0, 0);
+  return ctx.createPattern(tile, "repeat");
+}
+function sensorNoise(ctx, view, time, strength, { front, behind = 0, crt = false } = {}) {
+  grainPattern ??= makeGrain(ctx);
+  const frame = noiseFrame(time);
+  const dx = (frame * 137 + (crt ? 71 : 0)) % 359;
+  const dy = (frame * 83 + (crt ? 113 : 0)) % 263;
+  const [left, top, width, height] = view.frame;
+  const dpr = ctx.canvas.width / (2 * left + width);
+  ctx.save();
+  // Device-space clips survive resetting the camera transform.
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const alpha = ctx.globalAlpha * (crt ? 0.34 : 0.22) * (reduced() ? 0.35 : 1);
+  ctx.globalCompositeOperation = "screen";
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = grainPattern;
+  ctx.translate(-dx, -dy);
+  function paint(level) {
+    ctx.globalAlpha = alpha * level;
+    ctx.fillRect(left + dx, top + dy, width, height);
+  }
+  if (!front) paint(strength);
+  else {
+    // Light & Shade exposes noise behind the crest; Noise clears it.
+    // Disjoint bands keep the two levels from stacking on top of each other.
+    const [x, y] = view.point(front.center);
+    const steps = 5;
+    function circle(i) {
+      const r = (front.radius + (1 - (i + 0.5) / steps) * front.width) * view.s;
+      ctx.moveTo(x + dx + r, y + dy);
+      ctx.arc(x + dx, y + dy, r, 0, T);
+    }
+    for (let i = 0; i <= steps; i++) {
+      const level = strength + (behind - strength) * i / steps;
+      if (level <= 0) continue;
+      ctx.save();
+      ctx.beginPath();
+      if (i === 0) ctx.rect(left + dx, top + dy, width, height);
+      else circle(i - 1);
+      if (i < steps) circle(i);
+      ctx.clip("evenodd");
+      paint(level);
+      ctx.restore();
+    }
+  }
+  ctx.restore();
 }
 
 // From the upper right seal of the porthole to the tip of the fracture.
@@ -2949,7 +3046,7 @@ function roomView(width, height, pose = {}) {
 
 // A gesture belongs to one tool until the last pointer lifts. A second
 // finger takes over a tentative stroke without submitting it for scoring.
-function roomCamera(canvas, { enabled, update, release, pen }) {
+function roomCamera(canvas, { enabled, update, release, pen, cursor }) {
   const panel = canvas.closest("dialog");
   const fingers = new Map();
   let view,
@@ -2965,8 +3062,27 @@ function roomCamera(canvas, { enabled, update, release, pen }) {
     return [e.clientX - rect.left, e.clientY - rect.top];
   };
   const length = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  // The camera can be locked while the pointer is still free to move.
+  if (cursor) {
+    const track = (e) => {
+      if (!panel.open || !cursor.active() || !view) return;
+      const p = point(e);
+      cursor.update(e.pointerType !== "touch" && view.contains(p) ? p : null,
+        e.type === "pointermove" && !e.buttons);
+    };
+    for (const name of ["pointerenter", "pointerdown", "pointermove", "pointerup"])
+      canvas.addEventListener(name, track);
+    const hide = () => {
+      // Closing one chapter can send a late leave after the next canvas opens.
+      if (panel.open && cursor.active()) cursor.update(null);
+    };
+    canvas.addEventListener("pointerleave", hide);
+    canvas.addEventListener("pointercancel", hide);
+    window.addEventListener("blur", hide);
+  }
   function display() {
-    canvas.style.cursor = tool === "pan" && view.zoom > 1 ? "grabbing" : "";
+    canvas.style.cursor = tool === "pan" && view.zoom > 1 && !cursor?.active()
+      ? "grabbing" : "";
   }
   function apply(pose) {
     view = roomView(w, h, pose);
@@ -3128,11 +3244,21 @@ function roomCamera(canvas, { enabled, update, release, pen }) {
   return { resize, reset, display, busy: () => fingers.size > 0 };
 }
 
+function roomCursor(active, emit, clearTrail) {
+  return {
+    active,
+    update(p, trail) {
+      roomPointer = p;
+      if (p && trail) emit(...p, now());
+      else clearTrail();
+    },
+  };
+}
 const camera = roomCamera(pad, {
+  cursor: roomCursor(() => true, emit, clearTrail),
   enabled: () => dlg.open && (phase === "observe" || phase === "edges"),
   update: (next) => {
     view = next;
-    hover = null;
     clearTrail();
   },
   pen: {
@@ -3148,7 +3274,6 @@ const local = (p) => view.local(p);
 const letter = el("lightLetter");
 function resetInput() {
   id = null;
-  hover = null;
   clearTrail();
 }
 function resize(pose) {
@@ -3283,7 +3408,7 @@ function cancelInk() {
   if (dragged) seedStart = now();
   enter("observe");
 }
-function endInk(p, e) {
+function endInk(p) {
   moveInk(p);
   const end = local(p);
   if (!dragged) {
@@ -3303,26 +3428,7 @@ function endInk(p, e) {
     failedAt = seedStart = now();
   }
   enter("observe");
-  if (e.pointerType !== "touch" && view.contains(p)) hover = p;
 }
-pad.onpointermove = (e) => {
-  if (
-    phase !== "observe" ||
-    e.pointerType === "touch" ||
-    camera.busy() ||
-    e.buttons
-  )
-    return;
-  const rect = pad.getBoundingClientRect();
-  const p = [e.clientX - rect.left, e.clientY - rect.top];
-  hover = view.contains(p) ? p : null;
-  if (hover) emit(...p, now());
-  else clearTrail();
-};
-pad.onpointerleave = pad.onblur = () => {
-  hover = null;
-  clearTrail();
-};
 
 function room(layer) {
   g.drawImage(layer, ...view.rect);
@@ -3358,7 +3464,7 @@ function drawFocus(t, age) {
   const elapsed = t - failedAt,
     down = id !== null,
     slow = miss > 0;
-  const cursor = down ? screen(stroke.at(-1)) : hover;
+  const cursor = down ? screen(stroke.at(-1)) : roomPointer;
   const reverse =
     down && distance(stroke[0], lamps[3]) < distance(stroke[0], lamps[0]);
   const start = reverse ? 3 : 0,
@@ -3416,7 +3522,7 @@ function drawFocus(t, age) {
       12,
       0.48 * (1 - ease((t - tapAt) / 0.4)),
     );
-  if (!camera.busy() || down) brush(t, cursor && cursor.map((n) => n / R));
+  if (down) brush(t, cursor, true, 1);
   if (down) ink(stroke);
   else if (elapsed < 0.82) {
     const f = ease(elapsed / 0.82);
@@ -3530,7 +3636,9 @@ function tick() {
         break;
       }
     }
+  if (scene) sensorNoise(g, view, t, faintGrain);
   if (phase === "observe" || phase === "draw" || released) seedLight(t);
+  if (phase !== "draw") brush(t, roomPointer, false, 1);
   g.restore();
   frame = requestAnimationFrame(tick);
 }
@@ -3565,7 +3673,7 @@ function mountJourney() {
     phase,
     since,
     clock = 0,
-    previous = 0,
+    frameTime = 0,
     vision,
     mirror;
   let holdTimer = null,
@@ -3582,7 +3690,7 @@ function mountJourney() {
     modeAt,
     foundAt,
     endingAt;
-  // A lead must be noticed in the room before it can leave an afterimage.
+  // Only chapters 4–7 still require discovery before drawing an afterimage.
   const ready = () => (stage === 6 ? stored === 7 : foundAt !== null);
   const attention = () =>
     foundAt === null ? 0 : reduced() ? 1 : ease((now() - foundAt) / 0.65);
@@ -3602,7 +3710,7 @@ function mountJourney() {
     null,
     null,
     null,
-    [397, 531, 105, 76],
+    null,
     [1080, 611, 100, 105],
     null,
     null,
@@ -3722,10 +3830,10 @@ function emit(px, py, t) {
   }
   source = [px, py, t];
 }
-function brush(t, cursor, drawing = id !== null) {
+function brush(t, cursor, drawing = id !== null, scale = R) {
   if (!cursor) return;
-  const x = cursor[0] * R,
-    y = cursor[1] * R;
+  const x = cursor[0] * scale,
+    y = cursor[1] * scale;
   g.save();
   g.globalCompositeOperation = "lighter";
   if (!drawing) {
@@ -4358,40 +4466,7 @@ function fitShape(n, path) {
     return wash.canvas;
   }
 
-  let pattern;
-  function grain() {
-    const tile = surface(359, 263);
-    const data = tile.createImageData(359, 263);
-    let seed = 2179;
-    function random() {
-      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
-      return seed / 4294967296;
-    }
-    for (let i = 0; i < data.data.length; i += 4) {
-      const value = 255 * random() ** 1.65;
-      data.data[i] = data.data[i + 1] = data.data[i + 2] = value;
-      data.data[i + 3] = 255;
-    }
-    tile.putImageData(data, 0, 0);
-    return g.createPattern(tile.canvas, "repeat");
-  }
-  function noise(t, strength, width, height) {
-    if (strength <= 0) return;
-    if (!pattern) pattern = grain();
-    const still = reduced(),
-      frame = still ? 0 : Math.floor(t * 24);
-    const dx = (frame * 137) % 359,
-      dy = (frame * 83) % 263;
-    g.save();
-    g.globalAlpha *= clamp(strength) * (still ? 0.1 : 0.17);
-    g.globalCompositeOperation = "source-over";
-    g.imageSmoothingEnabled = false;
-    g.fillStyle = pattern;
-    g.translate(-dx, -dy);
-    g.fillRect(dx, dy, width, height);
-    g.restore();
-  }
-  return { gray, color, tint, noise, isolate };
+  return { gray, color, tint, isolate };
 }
 
   // 共用描摹轮廓。只缓存局部坐标下的路径，允许镜头缩放和不同画布复用。
@@ -5919,53 +5994,67 @@ const drawPalm = (() => {
   };
 }
 
-  // Coordinates are local to the glass in room.jpg, inside the original bezel.
-function monitor(solved, attention) {
-  g.save();
+  // Original 115 × 87 CRT glass inside the photographed bezel. The sensor uses
+// the same scale as the pen: 120 sensor pixels equal one local stroke radius.
+function monitor() {
   const [u, v, radius] = props[3];
+  const screen = receiver.screen;
+  g.save();
   g.translate(u, v);
-  const alpha = g.globalAlpha;
-  const focus = solved ? 1 : attention * attention;
-  ellipse(77, 12, 3.5, 2, `rgba(255,255,255,${0.14 + 0.24 * focus})`);
-
+  // A soft spill on the worn desk follows the brightness of the received snow.
+  const spill = g.createRadialGradient(0, 0, 2, 0, 0, 76);
+  spill.addColorStop(0, "#ffffff15");
+  spill.addColorStop(1, "#ffffff00");
+  g.save();
+  g.globalAlpha *= receiver.spill;
+  g.translate(-4, 72);
+  g.scale(1, 0.13);
+  g.fillStyle = spill;
+  g.fillRect(-76, -76, 152, 152);
+  g.restore();
+  ellipse(77, 12, 3.5, 2, "#ffffff28");
   g.beginPath();
-  g.roundRect(-57.5, -43.5, 115, 87, 4);
+  g.roundRect(-57.5, -43.5, 115, 87, 6);
   g.clip();
-  g.fillStyle = "#161616";
-  g.fillRect(-58, -44, 116, 88);
+  const height = (115 * screen.height) / screen.width;
+  g.imageSmoothingEnabled = true;
+  g.drawImage(screen, -57.5, -height / 2, 115, height);
 
-  // The live trace spans 240 of the receiver's 264 pixels. Keep its aspect
-  // ratio and endpoints unchanged when the solved contour takes over.
-  if (solved) {
-    const trace = shape(3).map(([x, y]) => [x * radius, y * radius]);
-    g.lineJoin = g.lineCap = "round";
-    mark(trace, "#ffffff28", 4);
-    mark(trace, "#dedede", 1.5);
-  } else {
-    const screen = receiver.screen;
-    // Below the first crest the sensor sees only snow, even in a still frame.
-    g.globalAlpha = alpha * (0.42 - 0.33 * focus);
-    g.imageSmoothingEnabled = false;
-    g.drawImage(screen, 12, 71, 80, 51, -58, -44, 116, 88);
-    if (focus > 0) {
-      g.globalAlpha = alpha * 0.92 * focus;
-      g.imageSmoothingEnabled = true;
-      const height = (115 * screen.height) / screen.width;
-      g.drawImage(screen, -57.5, -height / 2, 115, height);
+  // The phosphor lingers where the pen actually crossed the signal. A stray
+  // line on another part of the desk must not light up the whole curve.
+  if (stage === 3 && phase === "draw" && path.length > 1) {
+    const stride = Math.max(1, Math.floor(path.length / 256));
+    g.save();
+    g.beginPath();
+    const wave = shape(3);
+    for (let i = 0; i < wave.length; i += 3) {
+      const point = wave[i];
+      let j = path.length - 1;
+      while (j >= 0 && distance(path[j], point) >= 0.12) j -= stride;
+      if (j < 0) continue;
+      const x = point[0] * radius,
+        y = point[1] * radius;
+      g.moveTo(x + 3, y);
+      g.arc(x, y, 3, 0, T);
     }
-    g.globalAlpha = alpha;
+    g.clip();
+    g.globalCompositeOperation = "screen";
+    g.globalAlpha = 0.52;
+    g.drawImage(screen, -57.5, -height / 2, 115, height);
+    g.restore();
   }
-
+  // Keep the snow clipped to the glass but sampled in display pixels.
+  // It stays live even when the recovered signal no longer changes.
+  sensorNoise(g, roomFrame, frameTime, 1, { crt: true });
   g.fillStyle = "#00000038";
   for (let y = -43; y < 44; y += 2.5) g.fillRect(-58, y, 116, 0.65);
-  const glass = g.createLinearGradient(-6, -44, 6, 44);
-  glass.addColorStop(0, "#00000090");
-  glass.addColorStop(0.16, "#ffffff13");
-  glass.addColorStop(0.42, "#ffffff00");
-  glass.addColorStop(0.72, "#00000000");
-  glass.addColorStop(1, "#0000009c");
+  g.scale(1, 0.76);
+  const glass = g.createRadialGradient(0, 0, 30, 0, 0, 75);
+  glass.addColorStop(0, "#00000000");
+  glass.addColorStop(0.66, "#0000003b");
+  glass.addColorStop(1, "#000000c9");
   g.fillStyle = glass;
-  g.fillRect(-58, -44, 116, 88);
+  g.fillRect(-58, -58, 116, 116);
   g.restore();
 }
 
@@ -6147,6 +6236,7 @@ function inRoom(layer, paint) {
   g.clip();
   g.drawImage(layer, 0, 0);
   if (stage >= 3) drawDew(g, 3.65, layer === scene.edges ? 0 : 1);
+  if (stage >= 4 && receiver && layer !== scene.edges) monitor();
   g.lineJoin = g.lineCap = "round";
   paint();
   g.restore();
@@ -6164,61 +6254,114 @@ function ellipse(x, y, a, b, color) {
   g.fillStyle = color;
   g.fill();
 }
-// Generate independent sensor reads of one stable CRT trace. A rolling mean in
-// display coordinates rejects changing snow; unattended static stays noisy.
+// The receiver samples the ENTIRE glass, including its stable double crest.
+// Keep unclipped readings in a ring: clipping the noisy frames before averaging
+// would bias dark and bright pixels toward the same gray.
 function createReceiver() {
   const W = 264,
-    H = 122,
-    screen = surface(W, H),
+    H = 200,
+    limit = 46;
+  const screen = surface(W, H),
     ctx = screen.getContext("2d");
-  const base = ctx.createImageData(W, H),
-    samples = [],
-    sum = new Float32Array(W * H);
+  const frame = ctx.createImageData(W, H);
+  const sum = new Float32Array(W * H);
+  const samples = Array.from(
+    { length: limit },
+    () => new Float32Array(sum.length),
+  );
   const signal = Float32Array.from(sum, (_, i) => {
     const x = i % W,
-      y = Math.floor(i / W),
-      delta = y - H / 2 + 46.8 * sin((3 * PI * (x - 12)) / 240);
+      y = Math.floor(i / W);
+    const d = y - H / 2 + 46.8 * sin((3 * PI * (x - 12)) / 240);
     return x >= 12 && x <= 252
-      ? 125 * Math.exp((-delta * delta) / 4) +
-          39 * Math.exp((-delta * delta) / 70)
+      ? 112 * Math.exp((-d * d) / 5) + 34 * Math.exp((-d * d) / 78)
       : 0;
   });
-  let last = -1,
-    capacity = 1;
-  function sample(t, quiet) {
-    if (t - last < 1 / 17 && !reduced()) return;
-    if (reduced() && last >= 0) return;
-    capacity = quiet
-      ? Math.min(46, capacity + Math.min(2, (t - last) * 16))
-      : Math.max(1, capacity - 2);
-    last = t;
-    const count = reduced() ? 25 : 1;
-    for (let j = 0; j < count; j++) {
-      const read = new Float32Array(sum.length);
-      samples.push(read);
-      for (let i = 0; i < sum.length; i++) {
-        read[i] = signal[i] + 390 * (Math.random() - 0.5);
-        sum[i] += read[i];
-      }
-    }
-    while (samples.length > (reduced() ? 25 : Math.floor(capacity))) {
-      const first = samples.shift();
-      for (let i = 0; i < sum.length; i++) sum[i] -= first[i];
-    }
-    for (let i = 0; i < sum.length; i++) {
-      const v = 52 + sum[i] / samples.length;
-      base.data[i * 4] = base.data[i * 4 + 1] = base.data[i * 4 + 2] = v;
-      base.data[i * 4 + 3] = 255;
-    }
-    ctx.putImageData(base, 0, 0);
+  let first = 0,
+    count = 0,
+    stamp = -1,
+    settled = 0,
+    movingUntil = -1;
+  let spill = 0;
+  let anchor = roomFrame;
+  function move(view) {
+    const a = anchor.point(props[3]),
+      b = view.point(props[3]);
+    // Even a zoom centred exactly on the CRT changes the sensor footprint.
+    if (distance(a, b) + 115 * abs(anchor.s - view.s) < 1.2) return;
+    anchor = view;
+    movingUntil = clock + 0.35;
   }
-  return { screen, sample };
+  function read(capacity) {
+    while (count >= capacity) {
+      const oldest = samples[first];
+      for (let i = 0; i < sum.length; i++) sum[i] -= oldest[i];
+      first = (first + 1) % limit;
+      count--;
+    }
+    const latest = samples[(first + count) % limit];
+    for (let i = 0; i < sum.length; i++) {
+      latest[i] = signal[i] + 580 * (Math.random() - 0.5);
+      sum[i] += latest[i];
+    }
+    count++;
+  }
+  function sample(t, solved = false, preview = false) {
+    const rate = noiseRate;
+    const next = noiseFrame(t);
+    const steps = stamp < 0 ? 1 : Math.min(4 * rate, next - stamp);
+    if (steps <= 0 && (!solved || count === limit)) return;
+    stamp = next;
+    // A partly cropped screen still receives a signal when its centre leaves view.
+    const [x, y] = roomFrame.point(props[3]);
+    const [left, top, width, height] = roomFrame.frame;
+    const visible =
+      abs(x - left - width / 2) < width / 2 + 57.5 * roomFrame.s &&
+      abs(y - top - height / 2) < height / 2 + 43.5 * roomFrame.s;
+    for (let j = steps - 1; j >= 0; j--) {
+      const steady = !preview && visible && t - j / rate >= movingUntil;
+      settled = solved
+        ? 3.5
+        : Math.min(3.5, Math.max(0, settled + (steady ? 1 : -11) / rate));
+      const capacity = 1 + Math.floor(45 * clamp((settled - 0.5) / 3));
+      read(capacity);
+    }
+    if (solved && count < limit) {
+      while (count < limit) read(limit);
+      settled = 3.5;
+    }
+    if (stage === 3) panel.dataset.samples = count;
+    // Estimate the stable trace separately from the display's live snow.
+    // A uniform +/-290 reading has std dev 290/sqrt(3); suppress fluctuations
+    // below two standard errors of the current rolling mean.
+    const floor = (2 * 290) / Math.sqrt(3 * count);
+    const gain = 1.65 * ease(settled / 3.5);
+    for (let i = 0; i < sum.length; i++) {
+      const v = 22 + gain * Math.max(0, sum[i] / count - floor);
+      frame.data[i * 4] = frame.data[i * 4 + 1] = frame.data[i * 4 + 2] = v;
+      frame.data[i * 4 + 3] = 255;
+    }
+    let luminance = 0;
+    for (let i = 0; i < sum.length; i += 379) luminance += frame.data[i * 4];
+    spill = clamp(luminance / (75 * Math.ceil(sum.length / 379)));
+    ctx.putImageData(frame, 0, 0);
+  }
+  return {
+    screen,
+    sample,
+    move,
+    get spill() {
+      return spill;
+    },
+  };
 }
 let receiver,
   tracker,
   flightPoints = [];
 function resetClues() {
-  receiver = stage === 3 ? createReceiver() : null;
+  delete panel.dataset.samples;
+  if (stage === 3) receiver = createReceiver();
+  else if (stage < 3) receiver = null;
   panel.dataset.stored = "0";
 }
 function plantAt(t, color, bloom = 0, covered = false) {
@@ -6231,13 +6374,15 @@ function observe(t) {
     case 2:
       g.drawImage(scene.edges, ...roomFrame.rect);
       waterDetail(g, roomFrame, clock, scene.edges);
+      sensorNoise(g, roomFrame, frameTime, faintGrain);
       breatheOnGlass(t);
       break;
     case 3:
       inRoom(vision.gray, () => {
-        vision.noise(time, 0.74, 1440, 900);
-        receiver.sample(t, foundAt !== null);
-        monitor(false, focus);
+        receiver.sample(clock);
+        monitor();
+        // Sensor noise belongs to the entire image, including the CRT glass.
+        sensorNoise(g, roomFrame, frameTime, 1);
       });
       break;
     case 4:
@@ -6284,13 +6429,23 @@ function reward(a) {
       g.save();
       g.translate(roomFrame.x, roomFrame.y);
       g.scale(roomFrame.s, roomFrame.s);
-      vision.noise(clock, 0.74 * ease((a - durations[2] - 1.4) / 1.6), 1440, 900);
+      const snow = ease((a - durations[2] - 1.4) / 1.6);
+      if (snow > 0) {
+        receiver ??= createReceiver();
+        receiver.sample(clock, false, true);
+        g.save();
+        g.globalAlpha = snow;
+        monitor();
+        g.restore();
+      }
       g.restore();
+      sensorNoise(g, roomFrame, frameTime, 1);
       break;
     case 3:
       inRoom(vision.gray, () => {
         plantAt(t, 0, 0, true);
-        monitor(true, 1);
+        receiver.sample(clock, true);
+        monitor();
       });
       break;
     case 4:
@@ -6589,35 +6744,38 @@ function systems(a) {
 
   // The room camera owns pointer capture, including a second finger taking
 // over the gesture. Do not reset it while the pen is down or being cancelled.
-let waterSpeed, refraction, releasePoint, moved, tap, tapTime;
+const directInk = () => stage === 2 || stage === 3;
+let worldSpeed, refraction, releasePoint, moved, tap, tapTime;
 const normalLabel = canvas.getAttribute("aria-label");
-function resetReflection() {
-  waterSpeed = 1;
+function resetRoomInk() {
+  worldSpeed = 1;
   refraction = releasePoint = tap = null;
   tapTime = -100;
   canvas.setAttribute(
     "aria-label",
     stage === 2
       ? "左键或单指沿着碎玻璃和倒影一笔画回起点。滚轮或双指缩放，放大后按住右键或双指平移，按 0 恢复全景。"
-      : normalLabel,
+      : stage === 3
+        ? "把电视留在画面中，停稳视野等待雪花退去。沿双峰波形从任一端用左键或单指画一笔。滚轮或双指缩放，右键或双指平移。"
+        : normalLabel,
   );
 }
-function waterTime(dt) {
+function advanceWorld(dt) {
   const target = ["draw", "snap", "reveal"].includes(phase) ? 0.2 : 1;
   const blend = 1 - Math.exp(-dt / 0.105);
-  clock += target * dt + (waterSpeed - target) * 0.105 * blend;
-  waterSpeed += (target - waterSpeed) * blend;
+  clock += target * dt + (worldSpeed - target) * 0.105 * blend;
+  worldSpeed += (target - worldSpeed) * blend;
 }
-function waterPhase(next) {
+function penPhase(next) {
   phase = panel.dataset.phase = next;
   since = now();
   hover = null;
   clearTrail();
 }
-const waterPen = {
-  ready: () => stage === 2 && phase === "observe" && !!vision,
+const roomPen = {
+  ready: () => directInk() && phase === "observe" && !!vision,
   start(p) {
-    waterPhase("draw");
+    penPhase("draw");
     path = [unit(p)];
     tapTime = lastFail = -100;
     moved = false;
@@ -6629,10 +6787,10 @@ const waterPen = {
   },
   cancel() {
     path = [];
-    if (phase === "draw") waterPhase("observe");
+    if (phase === "draw") penPhase("observe");
   },
-  end(p, e) {
-    waterPen.move(p);
+  end(p) {
+    roomPen.move(p);
     const stop = unit(p);
     if (!moved) {
       tap = stop;
@@ -6640,8 +6798,8 @@ const waterPen = {
       path = [];
     } else {
       if (distance(stop, path.at(-1)) > 0) path.push(stop);
-      // Score against the undisturbed mirror regardless of the current crest.
-      paired = fitShape(2, path);
+      // Distortion and snow never alter the target or gate a valid stroke.
+      paired = fitShape(stage, path);
       if (paired) {
         releasePoint = roomFrame.local(p);
         transition("snap");
@@ -6650,23 +6808,9 @@ const waterPen = {
       failures++;
       lastFail = now();
     }
-    waterPhase("observe");
-    if (e.pointerType !== "touch" && roomFrame.contains(p)) hover = stop;
+    penPhase("observe");
   },
 };
-function waterHover(e) {
-  if (
-    phase !== "observe" ||
-    explore.busy() ||
-    e.buttons ||
-    e.pointerType === "touch"
-  )
-    return;
-  const p = at(e);
-  hover = roomFrame.contains(p) ? unit(p) : null;
-  if (hover) emit(p[0] - origin[0], p[1] - origin[1], now());
-  else clearTrail();
-}
 // Sweep only the real glass, leaving the fourth corner for the player to infer.
 function breatheOnGlass(t) {
   const fade = phase === "snap" ? 1 - ease((t - since) / 0.6) : 1;
@@ -6686,7 +6830,7 @@ function breatheOnGlass(t) {
   }
   g.restore();
 }
-function waterInk(t) {
+function drawRoomInk(t) {
   const down = phase === "draw";
   const elapsed = t - lastFail;
   g.save();
@@ -6700,16 +6844,16 @@ function waterInk(t) {
       13,
       0.52 * (1 - ease((t - tapTime) / 0.4)),
     );
-  if (!down && failures > 1 && elapsed < 4 && !reduced()) {
+  if (stage === 2 && !down && failures > 1 && elapsed < 4 && !reduced()) {
     // A missed loop gets a fleeting glimmer along the reflected edge only.
     const i = 120 + Math.floor(98 * ((elapsed / 2) % 1));
     trace(i, i + 21, 0.68 * ease(elapsed / 0.65) * ease(4 - elapsed), t);
   }
   line(path, 0, down ? 1 : (1 - ease(elapsed / 0.82)) ** 2);
-  if (down || !explore.busy()) brush(t, down ? path.at(-1) : hover, down);
+  if (down) brush(t, path.at(-1), true);
   g.restore();
 }
-function waterSnap(age) {
+function roomSnap(age) {
   function ink(points, alpha = 1) {
     g.save();
     g.translate(...origin);
@@ -6719,16 +6863,31 @@ function waterSnap(age) {
   }
   repair(age, g, light, paired, unit(roomFrame.point(releasePoint)), px, ink);
 }
-function restoreLight(progress) {
+function restoreVision(progress) {
   refraction ??= createRefraction(
     g,
-    scene.edges,
+    stage === 2 ? scene.edges : vision.gray,
     vision.gray,
     roomFrame,
     releasePoint,
   );
-  const shown = refraction.draw(progress);
-  waterDetail(g, roomFrame, clock, null, shown([649, 516]));
+  if (stage === 2) {
+    let crest;
+    const shown = refraction.draw(progress, (front) => { crest = front; });
+    waterDetail(g, roomFrame, clock, null, shown([649, 516]));
+    sensorNoise(g, roomFrame, frameTime, faintGrain, { front: crest, behind: 1 });
+  } else {
+    refraction.draw(progress, (front) => {
+      g.save();
+      g.translate(roomFrame.x, roomFrame.y);
+      g.scale(roomFrame.s, roomFrame.s);
+      drawDew(g, 3.65, 1);
+      receiver.sample(clock, true);
+      monitor();
+      sensorNoise(g, roomFrame, frameTime, 1, { front });
+      g.restore();
+    });
+  }
   if (!reduced() && progress < 0.1) {
     const k = ease(progress * 10);
     light("core", ...roomFrame.point(releasePoint), 8 + 16 * k, 1 - k);
@@ -6744,9 +6903,10 @@ function restoreLight(progress) {
     enabled: () =>
       panel.open && (phase === "observe" || (phase === "done" && stage !== 7)),
     update: (view) => {
+      if (stage === 3 && phase === "observe") receiver?.move(view);
       roomFrame = view;
       align();
-      if (stage === 2) {
+      if (directInk()) {
         hover = null;
         clearTrail();
         refraction = null;
@@ -6757,9 +6917,10 @@ function restoreLight(progress) {
         if (phase !== "draw" && phase !== "closing") flightPoints = [];
       }
     },
-    pen: waterPen,
+    cursor: roomCursor(directInk, emit, clearTrail),
+    pen: roomPen,
     release: (p) => {
-      if (stage !== 2 && phase === "observe") remember(now(), p);
+      if (!directInk() && phase === "observe") remember(now(), p);
     },
   });
   function cancelHold() {
@@ -6856,7 +7017,7 @@ function restoreLight(progress) {
     mirror = null;
     paired = null;
     clock = n === 2 ? elapsed : 0;
-    resetReflection();
+    resetRoomInk();
     lastFail = -99;
     panel.dataset.stage = stage;
     panel.setAttribute("aria-label", titles[stage]);
@@ -6878,7 +7039,7 @@ function restoreLight(progress) {
     }
     if (!scene) scene = roomLayers(image);
     if (!vision) vision = createVision(image);
-    previous = modeAt = since = now();
+    frameTime = modeAt = since = now();
     tick();
   }
   function stop() {
@@ -6930,7 +7091,7 @@ function restoreLight(progress) {
   });
   window.addEventListener("resize", resize);
   canvas.onpointerdown = (e) => {
-    if (stage === 2) return;
+    if (directInk()) return;
     if (
       e.button !== 0 ||
       id !== null ||
@@ -6956,7 +7117,7 @@ function restoreLight(progress) {
     }
   };
   canvas.onpointermove = (e) => {
-    if (stage === 2) return waterHover(e);
+    if (directInk()) return;
     if (id !== null && id !== e.pointerId) return;
     const p = at(e);
     if (holdTimer !== null) {
@@ -7061,7 +7222,7 @@ function restoreLight(progress) {
       null,
       null,
       [],
-      [0, 240],
+      [],
       [0, 120],
       [0],
       [],
@@ -7094,7 +7255,6 @@ function restoreLight(progress) {
       light("hot", a * R, b * R, Math.min(6, R * 0.06), 0.9);
     }
     if (id === null) {
-      if (stage === 3 && more) anchors.push(40, 120, 200);
       if (stage === 4 && more) trace(124, 236, 0.54, f);
       if (stage === 5 && more) anchors.push(60, 180);
       if (stage === 7 && more) anchors.push(32, 98, 142, 208);
@@ -7123,7 +7283,7 @@ function restoreLight(progress) {
       "",
       "",
       "",
-      "记住两座峰之间的低谷。",
+      "",
       "沿着叶缘，回到叶尖。",
       "再越过一次交点。",
       "从外向内，让三段相接。",
@@ -7162,7 +7322,7 @@ function restoreLight(progress) {
         alpha,
       );
   }
-  const durations = [0, 0, waveDuration, 2.9, 12.8, 4.1, 4.8, 7.6];
+  const durations = [0, 0, waveDuration, waveDuration, 12.8, 4.1, 4.8, 7.6];
   // The repaired room rests briefly, then the next organ comes online without
   // asking the player to select a chapter.
   const rests = [0, 0, 3, 1.5, 2.4, 2, 2.4, 0];
@@ -7170,9 +7330,9 @@ function restoreLight(progress) {
     if (!panel.open) return;
     const t = now(),
       age = t - since,
-      dt = Math.min(0.12, t - previous);
-    previous = t;
-    if (stage === 2) waterTime(dt);
+      dt = Math.min(stage === 3 ? 3.6 : 0.12, t - frameTime);
+    frameTime = t;
+    if (directInk()) advanceWorld(dt);
     else if (phase === "observe") clock += dt;
     g.fillStyle = "#000";
     g.fillRect(0, 0, w, h);
@@ -7185,7 +7345,7 @@ function restoreLight(progress) {
     switch (phase) {
       case "observe":
         observe(t);
-        if (stage === 2) waterInk(t);
+        if (directInk()) drawRoomInk(t);
         else notice(t);
         break;
       case "closing":
@@ -7197,9 +7357,9 @@ function restoreLight(progress) {
         if (age >= (reduced() ? 0.11 : 0.56)) transition("observe");
         break;
       case "draw":
-        if (stage === 2) {
+        if (directInk()) {
           observe(t);
-          waterInk(t);
+          drawRoomInk(t);
           break;
         }
         inner(t, age);
@@ -7213,17 +7373,17 @@ function restoreLight(progress) {
           transition("opening");
         break;
       case "snap":
-        if (stage === 2) {
+        if (directInk()) {
           observe(t);
-          waterSnap(age);
+          roomSnap(age);
         } else snap(age);
-        if (age >= (stage === 2 ? snapDuration : 1.36)) transition("reveal");
+        if (age >= (directInk() ? snapDuration : 1.36)) transition("reveal");
         break;
       case "reveal": {
         const end = durations[stage];
         const a = reduced() ? (age * end) / 1.5 : age;
-        if (stage === 2) {
-          restoreLight(clamp(a / end));
+        if (directInk()) {
+          restoreVision(clamp(a / end));
           if (a >= end) refraction = null;
         } else aperture(ease(age / (reduced() ? 0.14 : 1.08)), () => reward(a));
         if (a >= end) transition(stage === 7 ? "mirror" : "done");
@@ -7254,6 +7414,7 @@ function restoreLight(progress) {
         if (age > 7.5) transition("done");
         break;
     }
+    if (directInk() && phase !== "draw") brush(t, roomPointer, false, 1);
     g.restore();
     frame = requestAnimationFrame(tick);
   }

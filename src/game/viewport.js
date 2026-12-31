@@ -43,7 +43,7 @@ function roomView(width, height, pose = {}) {
 
 // A gesture belongs to one tool until the last pointer lifts. A second
 // finger takes over a tentative stroke without submitting it for scoring.
-function roomCamera(canvas, { enabled, update, release, pen }) {
+function roomCamera(canvas, { enabled, update, release, pen, cursor }) {
   const panel = canvas.closest("dialog");
   const fingers = new Map();
   let view,
@@ -59,8 +59,27 @@ function roomCamera(canvas, { enabled, update, release, pen }) {
     return [e.clientX - rect.left, e.clientY - rect.top];
   };
   const length = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  // The camera can be locked while the pointer is still free to move.
+  if (cursor) {
+    const track = (e) => {
+      if (!panel.open || !cursor.active() || !view) return;
+      const p = point(e);
+      cursor.update(e.pointerType !== "touch" && view.contains(p) ? p : null,
+        e.type === "pointermove" && !e.buttons);
+    };
+    for (const name of ["pointerenter", "pointerdown", "pointermove", "pointerup"])
+      canvas.addEventListener(name, track);
+    const hide = () => {
+      // Closing one chapter can send a late leave after the next canvas opens.
+      if (panel.open && cursor.active()) cursor.update(null);
+    };
+    canvas.addEventListener("pointerleave", hide);
+    canvas.addEventListener("pointercancel", hide);
+    window.addEventListener("blur", hide);
+  }
   function display() {
-    canvas.style.cursor = tool === "pan" && view.zoom > 1 ? "grabbing" : "";
+    canvas.style.cursor = tool === "pan" && view.zoom > 1 && !cursor?.active()
+      ? "grabbing" : "";
   }
   function apply(pose) {
     view = roomView(w, h, pose);

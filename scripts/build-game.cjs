@@ -6,7 +6,7 @@ const read = (file) => fs.readFileSync(path.join(source, file), "utf8");
 const jpg = fs.readFileSync(path.join(source, "room.jpg")).toString("base64");
 const assemble = (source) =>
   source.replace(
-    /\/\*(BRUSH|BLADES|STROKE|ROUTE|EDGES|MORSE|SHAPES|VISION|BOTANY|HAND|MIRROR|OBSERVE|MOTION|VIEWPORT|MONITOR|FRAGMENTS|GLASS|REFRACTION|SHARD|DEWDROP|WATER|REFLECTION)\*\//g,
+    /\/\*(BRUSH|BLADES|STROKE|ROUTE|EDGES|MORSE|SHAPES|VISION|BOTANY|HAND|MIRROR|OBSERVE|MOTION|VIEWPORT|MONITOR|FRAGMENTS|GLASS|REFRACTION|SHARD|DEWDROP|WATER|REFLECTION|NOISE)\*\//g,
     (_, module) => read(module.toLowerCase() + ".js"),
   );
 const prologue = assemble(

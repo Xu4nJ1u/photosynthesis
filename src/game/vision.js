@@ -224,38 +224,5 @@ function createVision(image) {
     return wash.canvas;
   }
 
-  let pattern;
-  function grain() {
-    const tile = surface(359, 263);
-    const data = tile.createImageData(359, 263);
-    let seed = 2179;
-    function random() {
-      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
-      return seed / 4294967296;
-    }
-    for (let i = 0; i < data.data.length; i += 4) {
-      const value = 255 * random() ** 1.65;
-      data.data[i] = data.data[i + 1] = data.data[i + 2] = value;
-      data.data[i + 3] = 255;
-    }
-    tile.putImageData(data, 0, 0);
-    return g.createPattern(tile.canvas, "repeat");
-  }
-  function noise(t, strength, width, height) {
-    if (strength <= 0) return;
-    if (!pattern) pattern = grain();
-    const still = reduced(),
-      frame = still ? 0 : Math.floor(t * 24);
-    const dx = (frame * 137) % 359,
-      dy = (frame * 83) % 263;
-    g.save();
-    g.globalAlpha *= clamp(strength) * (still ? 0.1 : 0.17);
-    g.globalCompositeOperation = "source-over";
-    g.imageSmoothingEnabled = false;
-    g.fillStyle = pattern;
-    g.translate(-dx, -dy);
-    g.fillRect(dx, dy, width, height);
-    g.restore();
-  }
-  return { gray, color, tint, noise, isolate };
+  return { gray, color, tint, isolate };
 }
