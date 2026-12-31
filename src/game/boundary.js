@@ -79,7 +79,7 @@ function roomCursor(active, emit, clearTrail) {
 }
 const camera = roomCamera(pad, {
   cursor: roomCursor(() => true, emit, clearTrail),
-  enabled: () => dlg.open && (phase === "observe" || phase === "edges"),
+  enabled: () => dlg.open && phase !== "draw",
   update: (next) => {
     view = next;
     clearTrail();
@@ -432,8 +432,8 @@ function tick() {
         break;
       case "reveal":
         if (age < waveDuration) {
-          wave ??= createRefraction(g, scene.soft, scene.edges, view, impact);
-          const shown = wave.draw(age / waveDuration);
+          wave ??= createRefraction(g, scene.soft, scene.edges, impact);
+          const shown = wave.draw(age / waveDuration, view);
           sunOnGlass(view, sunTime, false, (p) => 1 - shown(p));
           sunOnGlass(view, sunTime, true, shown);
           const k = 1 - ease(age / 0.36);

@@ -139,10 +139,11 @@ function intersectsCenter(pts) {
   return false;
 }
 // Arc-length alignment tolerates speed changes and arbitrary starts on closed figures.
-function fitShape(n, path) {
+function fitShape(n, path, reference = shape(n)) {
   if (path.length < 3) return null;
+  const naturalLeaf = n === 4 && reference !== shape(4);
   const raw = evenPath(path),
-    ref = evenPath(shape(n));
+    ref = evenPath(reference);
   if (!raw) return null;
   const loop = ![3, 6].includes(n),
     input = raw.points,
@@ -162,7 +163,9 @@ function fitShape(n, path) {
   const p = input.map(([a, b]) => [(a - x) / k + u, (b - y) / k + v]);
   const ratio = rx / ry;
   if (n === 2 && (ratio < 0.94 || ratio > 2.2)) return null;
-  if (n === 4 && (ratio < 0.32 || ratio > 0.82)) return null;
+  if (naturalLeaf) {
+    if (ratio < 0.19 || ratio > 0.69 || hypot(x - u, y - v) > 0.43) return null;
+  } else if (n === 4 && (ratio < 0.32 || ratio > 0.82)) return null;
   if (n === 5 && (ratio < 1.21 || !intersectsCenter(p))) return null;
   if (n === 7 && (ratio < 0.85 || ratio > 2.18 || intersectsCenter(p)))
     return null;
@@ -208,7 +211,8 @@ function fitShape(n, path) {
         }, 0),
       ) /
       (8 * rx * ry);
-    if (n === 2 ? area > 0.683 : area < 0.59) return null;
+    if (n === 2 ? area > 0.683 : area < (naturalLeaf ? 0.42 : 0.59))
+      return null;
   }
   let error = Infinity,
     snap;
@@ -229,7 +233,27 @@ function fitShape(n, path) {
         snap = input.map((_, i) => candidate(i));
       }
     }
-  if (Math.sqrt(error / 129) > [0, 0, 0.212, 0.26, 0.218, 0.26, 0.265, 0.29][n])
-    return null;
+  const tolerance = naturalLeaf
+    ? 0.25
+    : [0, 0, 0.212, 0.26, 0.218, 0.26, 0.265, 0.29][n];
+  if (Math.sqrt(error / 129) > tolerance) return null;
   return { out: input, snap };
+}
+
+// Align the actual oblique blade with its stem-to-tip axis for scoring. The
+// foreground leaf is never part of the reference. Rotate the snap back to the
+// room so a stroke starting on either flank stays under the player's hand.
+function fitDewLeaf(path, bend) {
+  const [x, y, r] = dewPose;
+  const edge = dewRim.map(([a, b]) => [
+    (656 + a - x) / r,
+    (531 + b - (a * bend) / 52 - y) / r,
+  ]);
+  const length = hypot(52, 38 + bend),
+    c = (38 + bend) / length,
+    s = -52 / length;
+  const upright = ([a, b]) => [c * a - s * b, s * a + c * b];
+  const restore = ([a, b]) => [c * a + s * b, -s * a + c * b];
+  const fit = fitShape(4, path.map(upright), edge.map(upright));
+  return fit && { out: fit.out.map(restore), snap: fit.snap.map(restore) };
 }

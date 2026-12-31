@@ -48,7 +48,7 @@ function createVision(image) {
     }
   }
 
-  // 一次读回。中间帧只合成相邻的两个阶段，回放和跳时均不累积误差。
+  // 灰度与原色共享一次读回。HSV 分割只用于《重构》的分色视野。
   function develop() {
     const original = surface();
     original.drawImage(image, 0, 0, W, H);
@@ -63,8 +63,6 @@ function createVision(image) {
     const mono = original.createImageData(W, H);
     const selection = original.createImageData(W, H);
     const leaves = new Uint8ClampedArray(W * H);
-    const rust = new Uint8ClampedArray(W * H);
-    const lightMask = new Uint8ClampedArray(W * H);
     // 线性化 sRGB 后求 Rec.709 亮度，回到显示空间时略提暗部。
     const linear = Float32Array.from({ length: 256 }, (_, i) => {
       const v = i / 255;
@@ -110,18 +108,7 @@ function createVision(image) {
           (1 - ramp(hue, 137, 166)) *
           ramp(sat, 0.12 + 0.11 * windowMask, 0.32 + 0.09 * windowMask) *
           ramp(v, 15, 39);
-        const oxide =
-          (1 - ramp(hue, 26, 42)) *
-          ramp(sat, 0.12, 0.37) *
-          (1 - ramp(v, 137, 201)) *
-          (1 - windowMask);
-        const sun =
-          (1 - ramp(hue, 50, 67)) *
-          ramp(v, 54, 115) *
-          (1 - windowMask * (1 - ramp(v, 222, 251)));
         leaves[p] = 255 * leaf;
-        rust[p] = 255 * oxide;
-        lightMask[p] = 255 * sun;
       }
     }
 
@@ -145,84 +132,17 @@ function createVision(image) {
       iso[i + 1] = mix(base, rgb[i + 1] * 1.36 + 24, f);
       iso[i + 2] = mix(base * 1.06, rgb[i + 2] * 1.13 + 10, f);
       iso[i + 3] = 255;
-      rust[p] = Math.max(leaves[p], rust[p]);
-      lightMask[p] = Math.max(rust[p], lightMask[p]);
     }
     function print(data) {
       const ctx = surface();
       ctx.putImageData(data, 0, 0);
       return ctx.canvas;
     }
-    const isolate = print(selection);
-    // 分割图已写入画布，复用其缓冲区冲印各阶段。
-    function stage(mask) {
-      for (let p = 0; p < mask.length; p++) {
-        const i = p * 4,
-          l = mono.data[i],
-          f = mask[p] / 255;
-        iso[i] = mix(l, rgb[i], f);
-        iso[i + 1] = mix(l, rgb[i + 1], f);
-        iso[i + 2] = mix(l, rgb[i + 2], f);
-      }
-      return print(selection);
-    }
     return {
-      isolate,
-      frames: [
-        print(mono),
-        stage(leaves),
-        stage(rust),
-        stage(lightMask),
-        original.canvas,
-      ],
+      gray: print(mono),
+      color: original.canvas,
+      isolate: print(selection),
     };
   }
-
-  const { isolate, frames } = develop();
-  const gray = frames[0],
-    color = frames[4];
-  const wash = surface();
-  const origins = [
-    [1020, 693, 1260],
-    [497, 354, 1110],
-    [930, 252, 1150],
-    [935, 338, 1110],
-  ];
-  let previous = -1;
-  function tint(t, leafOrigin) {
-    if (t <= 4) return gray;
-    if (t >= 12) return color;
-    const phase = (t - 4) * 0.5,
-      index = Math.floor(phase);
-    const f = phase - index;
-    if (f === 0) return frames[index];
-    if (t === previous && index !== 0) return wash.canvas;
-    previous = t;
-    const [x, y, span] = index === 0 ? [...leafOrigin, 1500] : origins[index];
-    const radius = (0.04 + 1.84 * f) * span;
-    const gradient = wash.createRadialGradient(
-      x,
-      y,
-      Math.max(0, radius - span * 0.88),
-      x,
-      y,
-      radius,
-    );
-    const density = ramp(f, 0, 0.45);
-    gradient.addColorStop(0, `rgba(0,0,0,${density})`);
-    gradient.addColorStop(0.25, `rgba(0,0,0,${density * 0.86})`);
-    gradient.addColorStop(0.75, `rgba(0,0,0,${density * 0.14})`);
-    gradient.addColorStop(1, "rgba(0,0,0,0)");
-    wash.save();
-    wash.drawImage(frames[index + 1], 0, 0);
-    wash.globalCompositeOperation = "destination-in";
-    wash.fillStyle = gradient;
-    wash.fillRect(0, 0, W, H);
-    wash.globalCompositeOperation = "destination-over";
-    wash.drawImage(frames[index], 0, 0);
-    wash.restore();
-    return wash.canvas;
-  }
-
-  return { gray, color, tint, isolate };
+  return develop();
 }

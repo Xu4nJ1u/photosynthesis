@@ -22,7 +22,12 @@ function inRoom(layer, paint) {
   g.rect(0, 0, 1440, 900);
   g.clip();
   g.drawImage(layer, 0, 0);
-  if (stage >= 3) drawDew(g, 3.65, layer === scene.edges ? 0 : 1);
+  if (stage >= 5) {
+    const color = layer === scene.edges ? 0 : 1;
+    drawDew(g, (leafTime + clock) % dropPeriod, color, {
+      foliage: color,
+    });
+  }
   if (stage >= 4 && receiver && layer !== scene.edges) monitor();
   g.lineJoin = g.lineCap = "round";
   paint();
@@ -151,8 +156,60 @@ function resetClues() {
   else if (stage < 3) receiver = null;
   panel.dataset.stored = "0";
 }
-function plantAt(t, color, bloom = 0, covered = false) {
-  study(() => drawPlant(t, covered ? 4 : 5, color, bloom), ...props[4]);
+// Keep the leaf, its falling water and the CRT in the same room. The breeze
+// begins after Noise clears, before the next puzzle takes input.
+function leafRoom(layer, wind, a = 0, refracted = false, front = null) {
+  if (!refracted) g.drawImage(layer, ...roomFrame.rect);
+  const foliage = layer === vision.color ? 1 : 0;
+  waterDetail(
+    g,
+    roomFrame,
+    clock,
+    layer === vision.gray && !refracted ? layer : null,
+    1,
+    { wind, time: clock, foliage, front },
+  );
+  g.save();
+  g.translate(roomFrame.x, roomFrame.y);
+  g.scale(roomFrame.s, roomFrame.s);
+  receiver ??= createReceiver();
+  receiver.sample(clock, stage === 4 || phase === "done" || phase === "reveal");
+  monitor();
+  if (wind) {
+    const glint = reduced() ? 0.6 : 0.5 + 0.5 * cos(clock * 2.32 + 0.4);
+    const strength = wind * (0.2 + 0.8 * glint);
+    const flex = dewFlex(clock % dropPeriod);
+    g.save();
+    g.globalCompositeOperation = "lighter";
+    light("gray", 604, 569 + flex, 15, 0.45 * strength);
+    light("gray", 604, 569 + flex, 5, 0.85 * strength);
+    g.restore();
+  }
+  if (a > 4) {
+    // Lift from an existing flower, then join the figure-eight at its crossing.
+    const k = ease((a - 4.8) / 3);
+    const x = 974 + 70 * sin(PI * k) - 45 * k,
+      y = 679 - 282 * k;
+    const flap = reduced() ? 0.62 : 0.62 + 0.37 * sin(22 * (a - 7.8));
+    g.globalAlpha = ease((a - 4) / 0.8);
+    drawButterfly(g, x, y, 17 + 4 * k, flap, 0.23 + 0.61 * k);
+  }
+  g.restore();
+}
+function restoreLeaf(a) {
+  // One wave, one origin, all channels. Its leading edge is also the
+  // clipping boundary for the living vine, even if the camera moves.
+  if (a < waveDuration) {
+    refraction ??= createRefraction(g, vision.gray, vision.color, releasePoint);
+    refraction.draw(a / waveDuration, roomFrame, (wave) => {
+      leafRoom(vision.gray, 1 - ease(a / 1.1), a, true, wave);
+    });
+    const k = ease(a / 0.36);
+    light("core", ...roomFrame.point(releasePoint), 8 + 16 * k, 1 - k);
+  } else {
+    refraction = null;
+    leafRoom(vision.color, 0, a);
+  }
 }
 function observe(t) {
   const time = reduced() ? 0 : clock,
@@ -165,22 +222,14 @@ function observe(t) {
       breatheOnGlass(t);
       break;
     case 3:
-      inRoom(vision.gray, () => {
-        receiver.sample(clock);
-        monitor();
-        // Sensor noise belongs to the entire image, including the CRT glass.
-        sensorNoise(g, roomFrame, frameTime, 1);
-      });
+      leafRoom(vision.gray, 0);
+      sensorNoise(g, roomFrame, frameTime, 1);
       break;
     case 4:
-      inRoom(vision.gray, () => {
-        g.globalAlpha = 0.67 + 0.33 * focus;
-        plantAt(time, 0, 0, true);
-      });
+      leafRoom(vision.gray, 1);
       break;
     case 5:
       inRoom(vision.color, () => {
-        plantAt(time, 1);
         flight(time, focus);
       });
       break;
@@ -201,7 +250,6 @@ function observe(t) {
       break;
     case 7:
       inRoom(vision.color, () => {
-        plantAt(time, 1, 0.54);
         study(() => drawPalm(time, -1), ...props[7]);
       });
       break;
@@ -229,42 +277,22 @@ function reward(a) {
       sensorNoise(g, roomFrame, frameTime, 1);
       break;
     case 3:
-      inRoom(vision.gray, () => {
-        plantAt(t, 0, 0, true);
-        receiver.sample(clock, true);
-        monitor();
-      });
+      leafRoom(vision.gray, ease((a - durations[3]) / 2.8));
       break;
     case 4:
-      inRoom(vision.tint(a, sites[4].slice(0, 2)), () => {
-        plantAt(t, ease((a - 1) / 3));
-        if (a > 9) {
-          const k = ease((a - 10.6) / 2.9);
-          g.globalAlpha = ease((a - 9) / 1.7);
-          drawButterfly(
-            g,
-            1080 - 151 * k,
-            575 - 178 * k + sin(t * 3) * 4,
-            20,
-            0.63 + 0.32 * sin(13 * t),
-            0.23,
-          );
-        }
-      });
+      leafRoom(vision.color, 0, a);
       break;
     case 5:
       inRoom(vision.color, () => {
-        plantAt(t, 1);
         motionEcho(t, a);
       });
       break;
     case 6:
-      inRoom(vision.color, () => plantAt(t, 1, 0.54));
+      inRoom(vision.color, () => {});
       systems(a);
       break;
     case 7: {
       inRoom(vision.color, () => {
-        plantAt(t, 1, 0.54 + 0.46 * ease(a / 2.7));
         if (a < 3.9) study(() => drawPalm(t, a), ...props[7]);
       });
       if (a > 3.7) {

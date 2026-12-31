@@ -83,6 +83,7 @@ function roomCamera(canvas, { enabled, update, release, pen, cursor }) {
   }
   function apply(pose) {
     view = roomView(w, h, pose);
+    canvas.dataset.zoom = String(view.zoom);
     display();
     update(view);
   }

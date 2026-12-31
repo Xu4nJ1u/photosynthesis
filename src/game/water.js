@@ -77,7 +77,7 @@ function makeWaterField() {
   return { bend };
 }
 let waterField;
-function waterDetail(g, view, time, layer, tone = 0) {
+function waterDetail(g, view, time, layer, tone = 0, leaf) {
   const age = reduced() ? 3.65 : time % dropPeriod;
   g.save();
   g.translate(view.x, view.y);
@@ -125,6 +125,6 @@ function waterDetail(g, view, time, layer, tone = 0) {
     }
     g.restore();
   }
-  drawDew(g, age, tone);
+  drawDew(g, age, tone, leaf);
   g.restore();
 }
