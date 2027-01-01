@@ -1,6 +1,6 @@
 // The room camera owns pointer capture, including a second finger taking
 // over the gesture. Do not reset it while the pen is down or being cancelled.
-const directInk = () => stage >= 2 && stage <= 4;
+const directInk = () => stage >= 2 && stage <= 5;
 let worldSpeed, refraction, releasePoint, moved, tap, tapTime;
 const normalLabel = canvas.getAttribute("aria-label");
 function resetRoomInk() {
@@ -15,12 +15,14 @@ function resetRoomInk() {
         ? "把电视留在画面中，停稳视野等待雪花退去。沿双峰波形从任一端用左键或单指画一笔。滚轮或双指缩放，右键或双指平移。"
         : stage === 4
           ? "观察滴水的叶子，等前方的叶片随风移开。左键或单指一笔补全整片叶缘。滚轮或双指缩放，按 0 恢复全景。"
-          : normalLabel,
+          : stage === 5
+            ? "观察蝴蝶两次飞过的交点，用左键或单指一笔画出它绕回原处的路线。滚轮或双指缩放，按 0 恢复全景。"
+            : normalLabel,
   );
 }
 function advanceWorld(dt) {
   const target =
-    phase === "reveal" && stage === 4
+    phase === "reveal" && (stage === 4 || stage === 5)
       ? 0.2 + 0.8 * ease((frameTime - since - 1.4) / 1.4)
       : ["draw", "snap", "reveal"].includes(phase)
         ? 0.2

@@ -24,8 +24,13 @@ function inRoom(layer, paint) {
   g.drawImage(layer, 0, 0);
   if (stage >= 5) {
     const color = layer === scene.edges ? 0 : 1;
-    drawDew(g, (leafTime + clock) % dropPeriod, color, {
+    const time = leafTime + clock;
+    drawDew(g, time % dropPeriod, color, {
+      wind: 1,
+      time,
       foliage: color,
+      hint: 0,
+      resolved: motionClear,
     });
   }
   if (stage >= 4 && receiver && layer !== scene.edges) monitor();
@@ -101,7 +106,8 @@ function createReceiver() {
   function sample(t, solved = false, preview = false) {
     const rate = noiseRate;
     const next = noiseFrame(t);
-    const steps = stamp < 0 ? 1 : Math.min(4 * rate, next - stamp);
+    const steps =
+      stamp < 0 || next < stamp ? 1 : Math.min(4 * rate, next - stamp);
     if (steps <= 0 && (!solved || count === limit)) return;
     stamp = next;
     // A partly cropped screen still receives a signal when its centre leaves view.
@@ -147,11 +153,10 @@ function createReceiver() {
     },
   };
 }
-let receiver,
-  tracker,
-  flightPoints = [];
+let receiver, tracker;
 function resetClues() {
   delete panel.dataset.samples;
+  if (stage !== 5) delete panel.dataset.trail;
   if (stage === 3) receiver = createReceiver();
   else if (stage < 3) receiver = null;
   panel.dataset.stored = "0";
@@ -167,7 +172,7 @@ function leafRoom(layer, wind, a = 0, refracted = false, front = null) {
     clock,
     layer === vision.gray && !refracted ? layer : null,
     1,
-    { wind, time: clock, foliage, front },
+    { wind: stage === 4 ? 1 : wind, hint: wind, time: clock, foliage, front },
   );
   g.save();
   g.translate(roomFrame.x, roomFrame.y);
@@ -186,13 +191,11 @@ function leafRoom(layer, wind, a = 0, refracted = false, front = null) {
     g.restore();
   }
   if (a > 4) {
-    // Lift from an existing flower, then join the figure-eight at its crossing.
-    const k = ease((a - 4.8) / 3);
-    const x = 974 + 70 * sin(PI * k) - 45 * k,
-      y = 679 - 282 * k;
-    const flap = reduced() ? 0.62 : 0.62 + 0.37 * sin(22 * (a - 7.8));
+    const flightTime = a - durations[4];
     g.globalAlpha = ease((a - 4) / 0.8);
-    drawButterfly(g, x, y, 17 + 4 * k, flap, 0.23 + 0.61 * k);
+    autumnLeaf(0);
+    butterflyAt(reduced() ? 0 : flightTime);
+    if (flightTime >= 0) movingDust(flightTime, null);
   }
   g.restore();
 }
@@ -229,9 +232,7 @@ function observe(t) {
       leafRoom(vision.gray, 1);
       break;
     case 5:
-      inRoom(vision.color, () => {
-        flight(time, focus);
-      });
+      movingRoom();
       break;
     case 6:
       inRoom([scene.edges, vision.isolate, vision.color][mode], () => {
@@ -283,9 +284,7 @@ function reward(a) {
       leafRoom(vision.color, 0, a);
       break;
     case 5:
-      inRoom(vision.color, () => {
-        motionEcho(t, a);
-      });
+      movingRoom(motionClear, a - durations[5]);
       break;
     case 6:
       inRoom(vision.color, () => {});

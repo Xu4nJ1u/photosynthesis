@@ -34,6 +34,23 @@ function dewFlex(age) {
     load * cos(25 * flight) * Math.exp(-9 * flight) * (1 - ease(flight / 0.58))
   );
 }
+// Only moving objects retain past exposures. Sample their earlier room poses,
+// not the last screen frame: panning and zooming must never smear the room.
+function afterimages(g, time, interval, pose, paint, resolved, opacity) {
+  if (reduced()) return;
+  const current = pose(time);
+  for (let i = 3; i > 0; i--) {
+    const past = pose(time - i * interval);
+    if (!past) continue;
+    const strength =
+      ease(distance(current, past) / 8) * (1 - (resolved?.(past) ?? 0));
+    if (strength < 0.005) continue;
+    g.save();
+    g.globalAlpha *= (opacity * strength * (4 - i)) / 3;
+    paint(past);
+    g.restore();
+  }
+}
 const drawDew = (() => {
   const stem = new Path2D(
     "M685.6 394 C685.4 404 685.65 413 685.55 417 C685.2 444 666 462 666 490 C666 510 668 521 656 531 C669 522 668 508 668 490 C668 463 687.6 445 687.05 417 Q686.95 404 686.6 394Z",
@@ -64,7 +81,7 @@ const drawDew = (() => {
 
   // A small train of dust crosses the window from right to left. Two short,
   // tapering catches of light ride the same current, behind the leaves.
-  function breeze(g, phase, power) {
+  function breeze(g, phase, power, resolved) {
     if (power <= 0 || reduced()) return;
     g.save();
     g.globalCompositeOperation = "lighter";
@@ -76,14 +93,18 @@ const drawDew = (() => {
       const u = (phase - 0.29 * i) / 2.65;
       if (u <= 0 || u >= 1) continue;
       const lane = i ? 26 : -7;
-      const [x] = track(u, lane),
-        len = i ? 56 : 86;
+      const p = track(u, lane),
+        [x] = p;
+      // The long silver streak is a sensor artefact, not an object in the air.
+      const blur = 1 - (resolved?.(p) ?? 0);
+      if (blur <= 0) continue;
+      const len = (i ? 56 : 86) * blur;
       const glimmer = g.createLinearGradient(x, 0, x + len, 0);
       glimmer.addColorStop(0, "#ffffff00");
       glimmer.addColorStop(0.21, "#ffffff66");
       glimmer.addColorStop(0.57, "#ffffff24");
       glimmer.addColorStop(1, "#ffffff00");
-      g.globalAlpha = power * sin(PI * u) ** 2 * (i ? 0.62 : 0.85);
+      g.globalAlpha = power * blur * sin(PI * u) ** 2 * (i ? 0.62 : 0.85);
       g.strokeStyle = glimmer;
       g.lineWidth = i ? 0.7 : 1.05;
       g.beginPath();
@@ -117,7 +138,15 @@ const drawDew = (() => {
     g,
     age,
     tone,
-    { wind = 0, time = 0, foliage = 0, front = null } = {},
+    {
+      wind = 0,
+      time = 0,
+      foliage = 0,
+      front = null,
+      resolved = null,
+      hint = wind,
+      gustAge = -1,
+    } = {},
   ) {
     const t = reduced() ? 3.65 : age;
     const flight = Math.max(0, t - 4.12),
@@ -125,20 +154,20 @@ const drawDew = (() => {
       pull = ease((t - 3.52) / 0.6);
     const bend = dewFlex(t);
     const phase = time % 5.6;
-    const drift = wind;
-    // The gust reaches the stem just after the first motes. A delayed,
-    // smaller return swings the blade back without resizing its silhouette.
+    // Sample the same oscillation for the blade and its earlier exposures.
+    // A stronger gust travels down the stem just after the repair.
     const gust = (delay) => {
       if (reduced()) return 0;
       const t = phase - delay;
-      return (
-        drift *
-        (ease((t - 0.66) / 1.14) * (1 - ease((t - 1.92) / 1.62)) -
-          0.12 * ease((t - 2.97) / 0.72) * (1 - ease((t - 3.7) / 1.05)))
-      );
+      const usual =
+        ease((t - 0.66) / 1.14) * (1 - ease((t - 1.92) / 1.62)) -
+        0.12 * ease((t - 2.97) / 0.72) * (1 - ease((t - 3.7) / 1.05));
+      const a = gustAge - delay;
+      const surge = ease((a - 0.24) / 0.85) * (1 - ease((a - 1.2) / 1.35));
+      return wind * (usual + (1.14 - usual) * surge);
     };
     const sway = 2 * gust(0.16) - 1;
-    const light = wind * (reduced() ? 0.86 : 0.76 - 0.24 * sway);
+    const light = hint * (reduced() ? 0.86 : 0.76 - 0.24 * sway);
     const color = (edge, gray, rgb, level = foliage, alpha = 1) => {
       const value = edge + (gray - edge) * tone;
       return `rgba(${rgb.map((v) => Math.round(value + (v - value) * level)).join(",")},${alpha})`;
@@ -197,7 +226,41 @@ const drawDew = (() => {
     }
     g.save();
     g.lineCap = g.lineJoin = "round";
-    breeze(g, phase, drift);
+    breeze(g, phase, wind, resolved);
+    // Keep the target leaf readable. Only the moving neighbours leave echoes,
+    // pivoting at the real petiole rather than translating a whole vine.
+    function swayingLeaf(base, sx, sy, angle, swing, delay) {
+      function pose(offset) {
+        const [x, y] = base(-offset);
+        const a = angle + swing * gust(delay - offset);
+        return [
+          x - 52 * sx * cos(a) - 38 * sy * sin(a),
+          y - 52 * sx * sin(a) + 38 * sy * cos(a),
+          x,
+          y,
+          a,
+        ];
+      }
+      if (wind)
+        afterimages(
+          g,
+          0,
+          0.105,
+          pose,
+          ([, , x, y, a]) => {
+            g.translate(x, y);
+            g.rotate(a);
+            g.scale(sx, sy);
+            g.fillStyle = color(63, 116, bladeGreen);
+            g.fill(blade);
+            line(rim, color(220, 235, veinGreen), 1.5);
+          },
+          resolved,
+          0.31,
+        );
+      const [, , x, y, a] = pose(0);
+      leaf(x, y, sx, sy, a);
+    }
     // Overlap the last 23 pixels of the photographed vine. Its narrow amber
     // edge at (686,416) becomes a shaded green stem below the window.
     function stemTint(edge, mono, leafColor, original) {
@@ -223,17 +286,19 @@ const drawDew = (() => {
       g.fill(stem);
       line(shoots, stemLight, 1.1);
       // Fixed-length petiole, attached to the same node in every chapter.
-      const theta = 0.47 + 0.29 * gust(0.05);
-      const jointX = 667 - 26 * cos(theta),
-        jointY = 490 + 26 * sin(theta);
+      const joint = (ago) => {
+        const theta = 0.47 + 0.29 * gust(0.05 + ago);
+        return [667 - 26 * cos(theta), 490 + 26 * sin(theta)];
+      };
+      const [jointX, jointY] = joint(0);
       const petiole = new Path2D();
       petiole.moveTo(667, 490);
       petiole.quadraticCurveTo(654, 489 + 5 * gust(0), jointX, jointY);
       line(petiole, stemShadow, 2.15);
       line(petiole, stemLight, 0.9);
-      leaf(671, 450, 0.45, 0.36, 0.37 - 0.18 * gust(0.03));
-      leaf(681, 474, -0.48, 0.54, 0.14 + 0.24 * gust(-0.09));
-      leaf(677, 522, -0.46, 0.62, 0.32 + 0.16 * gust(0.23));
+      swayingLeaf(() => [671, 450], 0.45, 0.36, 0.37, -0.18, 0.03);
+      swayingLeaf(() => [681, 474], -0.48, 0.54, 0.14, 0.24, -0.09);
+      swayingLeaf(() => [677, 522], -0.46, 0.62, 0.32, 0.16, 0.23);
       leaf(656, 531, 1, 1, 0, true);
       g.save();
       const overlap = clamp(gust(0.16));
@@ -242,7 +307,7 @@ const drawDew = (() => {
         g.shadowBlur = 3 * g.getTransform().a;
         g.shadowOffsetY = 2 * g.getTransform().a;
       }
-      leaf(jointX, jointY, 0.67, 0.53, 0.19 - 1.13 * gust(0.16));
+      swayingLeaf(joint, 0.67, 0.53, 0.19, -1.13, 0.16);
       g.restore();
     }
     // The animated plant is drawn in room coordinates, clipped by the same
@@ -264,37 +329,45 @@ const drawDew = (() => {
 
     // Preserve the original trajectory and droplet size across chapters.
     const radius = 1.15 + 4.25 * Math.sqrt(growth);
-    const stretch = pull * (1 - ease(flight / 0.09));
-    const top = 1 + 1.08 * stretch;
     const startY = 569 + 3 * growth + 1.5 * pull + radius * (1 + 1.08 * pull);
-    const u = flight / (4.7 - 4.12);
-    const y = startY + (804 - startY) * u * u;
-    g.translate(604, y);
-    g.scale(radius * (1 - 0.11 * stretch), radius);
-    const neck = 0.56 - 0.51 * stretch;
-    g.beginPath();
-    g.moveTo(0, -top);
-    g.bezierCurveTo(neck, -top, 1, -0.56, 1, 0);
-    g.bezierCurveTo(1, 1.34, -1, 1.34, -1, 0);
-    g.bezierCurveTo(-1, -0.56, -neck, -top, 0, -top);
-    const water = g.createLinearGradient(0, -top, 0, 1);
-    water.addColorStop(0, gray(68, 176));
-    water.addColorStop(0.58, gray(5, 35, 0.9));
-    water.addColorStop(1, gray(109, 214));
-    g.fillStyle = water;
-    g.fill();
-    g.lineWidth = 0.95 / radius;
-    g.strokeStyle = gray(241, 221);
-    g.stroke();
-    g.fillStyle = "#fff";
-    g.beginPath();
-    g.ellipse(0.38, -0.39, 0.18, 0.29, -0.56, 0, T);
-    g.fill();
-    g.beginPath();
-    g.arc(0, 0, 0.72, 0.51 * PI, 0.8 * PI);
-    g.lineWidth = 0.19;
-    g.strokeStyle = "#fff";
-    g.stroke();
+    function dropAt(seconds) {
+      if (seconds < 0) return null;
+      const u = seconds / (dropPeriod - 4.12);
+      return [604, startY + (fallPoint[1] - startY) * u * u, seconds];
+    }
+    function drawDrop([x, y, seconds]) {
+      const stretch = pull * (1 - ease(seconds / 0.09));
+      const top = 1 + 1.08 * stretch;
+      g.translate(x, y);
+      g.scale(radius * (1 - 0.11 * stretch), radius);
+      const neck = 0.56 - 0.51 * stretch;
+      g.beginPath();
+      g.moveTo(0, -top);
+      g.bezierCurveTo(neck, -top, 1, -0.56, 1, 0);
+      g.bezierCurveTo(1, 1.34, -1, 1.34, -1, 0);
+      g.bezierCurveTo(-1, -0.56, -neck, -top, 0, -top);
+      const water = g.createLinearGradient(0, -top, 0, 1);
+      water.addColorStop(0, gray(68, 176));
+      water.addColorStop(0.58, gray(5, 35, 0.9));
+      water.addColorStop(1, gray(109, 214));
+      g.fillStyle = water;
+      g.fill();
+      g.lineWidth = 0.95 / radius;
+      g.strokeStyle = gray(241, 221);
+      g.stroke();
+      g.fillStyle = "#fff";
+      g.beginPath();
+      g.ellipse(0.38, -0.39, 0.18, 0.29, -0.56, 0, T);
+      g.fill();
+      g.beginPath();
+      g.arc(0, 0, 0.72, 0.51 * PI, 0.8 * PI);
+      g.lineWidth = 0.19;
+      g.strokeStyle = "#fff";
+      g.stroke();
+    }
+    if (flight > 0)
+      afterimages(g, flight, 0.035, dropAt, drawDrop, resolved, 0.35);
+    drawDrop(dropAt(flight));
     g.restore();
   };
 })();

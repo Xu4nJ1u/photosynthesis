@@ -125,6 +125,23 @@ function waterDetail(g, view, time, layer, tone = 0, leaf) {
     }
     g.restore();
   }
+  // Wind catches the surface below the glass. The very short highlights
+  // cross the existing floor without adding a painted water boundary.
+  if (leaf?.gustAge > 0.75 && leaf.gustAge < 3.75) {
+    const k = (leaf.gustAge - 0.75) / 3;
+    g.save();
+    g.globalCompositeOperation = "screen";
+    for (let i = 0; i < 14; i++) {
+      const x = 705 - 181 * k + 65 * sin(i * 7.6),
+        y = 807 + 33 * cos(i * 8.3) + 8 * k;
+      g.globalAlpha = 0.34 * sin(PI * k) ** 2 * sin(i * 3.8 + k * 8) ** 2;
+      g.beginPath();
+      g.ellipse(x, y, 9 + 6 * cos(i), 0.68, -0.06, 0, T);
+      g.fillStyle = "#ffe7ad";
+      g.fill();
+    }
+    g.restore();
+  }
   drawDew(g, age, tone, leaf);
   g.restore();
 }
