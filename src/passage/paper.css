@@ -1,0 +1,205 @@
+dialog#lightLetter {
+  --edge: clamp(32px, 8vw, 64px);
+  --leading: 1.94em;
+  width: min(98vw, 612px);
+  max-width: 100vw;
+  max-height: 96vh;
+  max-height: 96dvh;
+  padding: 23px 10px 18px;
+  overflow: hidden auto;
+  touch-action: pan-y;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  filter: drop-shadow(3px 10px 14px #08080177);
+  scrollbar-color: #c7aa77 transparent;
+  color: #3a3023;
+  font:
+    clamp(17px, 2.6vw, 21px) / var(--leading) "HanziPen SC",
+    "STKaiti",
+    "KaiTi",
+    "Kaiti SC",
+    "DFKai-SB",
+    "FangSong",
+    "Songti SC",
+    "SimSun",
+    serif;
+  letter-spacing: 0.025em;
+}
+
+dialog#lightLetter::backdrop {
+  background: #080e0dc2;
+  backdrop-filter: blur(4px);
+}
+
+dialog#lightLetter .sheet {
+  --leaf: #f6e5b9;
+  padding: 0 var(--edge) 2.35em;
+  background:
+    linear-gradient(
+      179deg,
+      transparent 47%,
+      #91591117 49.8%,
+      #fff7d59e 50%,
+      transparent 52%
+    ),
+    radial-gradient(ellipse at 38% 39%, transparent 49%, #ad70223d 100%),
+    repeating-linear-gradient(3deg, #935a1406 0 1px, transparent 1px 4px),
+    var(--leaf);
+  box-shadow: inset 0 0 18px #96561121;
+  /* Leave room above the torn tape; only the lower paper corner is cut. */
+  clip-path: polygon(
+    0 -23px,
+    100% -23px,
+    100% calc(100% - 34px),
+    calc(100% - 34px) 100%,
+    0 100%
+  );
+}
+
+dialog#lightLetter .sheet::before,
+dialog#lightLetter .sheet::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+
+dialog#lightLetter .sheet::before {
+  top: -14px;
+  left: 30%;
+  width: 40%;
+  height: 34px;
+  transform: rotate(-3deg);
+  background:
+    repeating-linear-gradient(89deg, #ffefbc33 0 1px, transparent 1px 4px),
+    #d6b474c9;
+  box-shadow:
+    inset 0 1px #fff3ca80,
+    inset 0 -2px #83531935;
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    98% 19%,
+    100% 36%,
+    99% 55%,
+    100% 70%,
+    98% 88%,
+    100% 100%,
+    0 100%,
+    2% 83%,
+    0 70%,
+    1% 55%,
+    0 42%,
+    2% 20%
+  );
+}
+
+dialog#lightLetter .sheet::after {
+  bottom: 0;
+  right: 0;
+  width: 34px;
+  height: 34px;
+  border-top-left-radius: 4px 11px;
+  background: linear-gradient(135deg, #fff2c9 12%, #edcf92 36%, #b2874e 50%);
+  box-shadow: -3px -2px 6px #693d1533;
+}
+
+dialog#lightLetter .seedMark {
+  box-sizing: content-box;
+  width: clamp(52px, 9vh, 78px);
+  padding-top: 1.45em;
+  margin: 0 auto 0.6em;
+}
+
+dialog#lightLetter .seedMark g {
+  stroke: #554627;
+  stroke-width: 1.8;
+}
+
+dialog#lightLetter .seedMark g path {
+  stroke-width: 1.8;
+}
+
+dialog#lightLetter .seedMark ellipse {
+  fill: #885925;
+}
+
+dialog#lightLetter .seedMark circle {
+  display: none;
+}
+
+dialog#lightLetter .seedMark > path {
+  stroke: #915d27;
+  stroke-width: 2;
+}
+
+dialog#lightLetter p {
+  margin: 0 0 0.75em;
+  text-indent: 2em;
+  line-break: strict;
+  overflow-wrap: anywhere;
+  background: linear-gradient(transparent calc(100% - 1px), #90632d30 0)
+    0 -0.15em / 100% var(--leading);
+}
+
+dialog#lightLetter p:last-child {
+  margin: 0;
+}
+
+/* Float in the unruled margin, even when the page scrolls in landscape. */
+#lightLetter #foldLetter {
+  position: sticky;
+  float: right;
+  top: 3px;
+  right: auto;
+  margin: 3px calc(2px - var(--edge)) -47px 0;
+  z-index: 1;
+  padding: 0;
+  color: #614421;
+  font:
+    26px/44px Georgia,
+    serif;
+  touch-action: manipulation;
+}
+
+#lightLetter #foldLetter:hover {
+  color: #301906;
+}
+
+#lightLetter #foldLetter:focus-visible {
+  outline: 2px solid #744814;
+  outline-offset: -7px;
+}
+
+dialog#lightLetter[open] {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog#lightLetter[open] {
+    animation: unfoldPaper 280ms ease-out both;
+  }
+  @keyframes unfoldPaper {
+    from {
+      opacity: 0;
+      transform: translateY(6px) rotate(-1.4deg);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
+
+@media (max-height: 480px) {
+  dialog#lightLetter {
+    max-height: 100vh;
+    max-height: 100dvh;
+    font-size: 17px;
+    --leading: 1.8em;
+  }
+  dialog#lightLetter .seedMark {
+    width: 44px;
+    margin-bottom: 0.3em;
+  }
+}

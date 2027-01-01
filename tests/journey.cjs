@@ -654,7 +654,7 @@ async function memoryTrial(p, n, touch) {
   if (n === 6)
     assert.equal(await p.getAttribute("#journey", "data-stored"), "7");
 }
-async function play(p, n, touch = false) {
+async function play(p, n, touch = false, story = false) {
   await step(p, n === 5 ? 0 : 80, "observe", n);
   const stillArcs = n === 5 && await checkFlight(p, touch);
   if (n === 5 && touch) await pinchFlight(p);
@@ -762,7 +762,12 @@ async function play(p, n, touch = false) {
     // No manual chapter selection: the repair leads directly to the next stage.
     if (n === 4) {
       await step(p, 2150, "done", n);
-      await step(p, 220, "observe", 5);
+      if(story){
+        await p.clock.fastForward(220);
+        await p.clock.runFor(48);
+        assert.equal(await p.isVisible('#journey'),false);
+        assert.equal(await p.getAttribute('#play','data-phase'),'observe');
+      } else await step(p, 220, "observe", 5);
     } else if (n === 5) {
       if (touch) await step(p, 2600, "done", 5);
       else {
@@ -880,7 +885,11 @@ async function roomEdges(p) {
       d = c.getContext("2d").getImageData(0, 0, w, h).data,
       samples = [];
     for (let y = 0; y < h; y += 8)
-      for (let x = 0; x < w; x += 8) samples.push(d[4 * (y * w + x)]);
+      for (let x = 0; x < w; x += 8) {
+        // This magnified crop includes the flexing tip and growing drop near
+        // (464,128). Sample the fixed walls on either side, not the vine.
+        if (x < w * 0.35 || x > w * 0.68) samples.push(d[4 * (y * w + x)]);
+      }
     return samples;
   });
 }
@@ -971,7 +980,7 @@ async function exploreRoom(b) {
 }
 async function verify(b) {
   await exploreRoom(b);
-  const full = await open(b, "docs/index");
+  const full = await open(b, "dist/legacy");
   await opening(full);
   for (const n of chapters) await play(full, n);
   await full.close();
@@ -1085,7 +1094,8 @@ async function verify(b) {
     "Journey passed: eight chapters, touch, vision, fragments, mirror, replay",
   );
 }
-(async () => {
+module.exports = {opening, play};
+if (require.main === module) (async () => {
   recognition();
   const b = await chromium.launch({
     channel: process.env.BROWSER_CHANNEL || "msedge",

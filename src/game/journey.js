@@ -284,6 +284,7 @@ function mountJourney() {
     if (!vision) vision = createVision(image);
     frameTime = modeAt = since = now();
     tick();
+    if (n === 4) document.dispatchEvent(new Event("prepare-flow"));
   }
   function stop() {
     cancelAnimationFrame(frame);
@@ -638,6 +639,22 @@ function mountJourney() {
             // different periods. Only the butterfly resets at the crossing.
             const elapsed = stage === 4 ? age : stage < 4 ? clock : 0;
             if (stage >= 4) leafTime += clock - elapsed;
+            if (
+              stage === 4 &&
+              document.getElementById("play")?.hasAttribute("data-story")
+            ) {
+              // Keep the two independent clocks: the butterfly already flew a
+              // fraction of a loop while the water was on its own drip cycle.
+              const detail = {
+                clock: elapsed,
+                leafTime,
+                cursor: roomPointer,
+                vision,
+              };
+              stop();
+              document.dispatchEvent(new CustomEvent("enter-flow", { detail }));
+              return;
+            }
             start(stage + 1, elapsed);
             return;
           }
