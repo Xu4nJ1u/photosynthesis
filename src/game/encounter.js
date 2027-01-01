@@ -1,58 +1,20 @@
-// A gust crosses the porthole after Flow. Displace only the tips of the
-// photographed trees, not the glass, window rim, distant peaks or hanging vine.
-let treetops, nearFocus;
-function windInTrees(age) {
+// A low veil of windblown sand passes below the broken viaduct. Buildings
+// remain still; the streaks stay inside the aperture, behind the rail.
+let nearFocus;
+function windInBasin(age) {
   const power = ease(age / 0.65) * (1 - ease((age - 3.1) / 2.6));
   if (!power) return;
-  const left = 776,
-    top = 328,
-    width = 338,
-    height = 191;
-  if (!treetops) {
-    const c = surface(width, height).getContext("2d");
-    c.drawImage(vision.color, -left, -top);
-    const pixels = c.getImageData(0, 0, width, height);
-    const tips = [];
-    // Gaps leave the two branches of the permanent crack untouched.
-    for (const [x, y, end, v] of [
-      [779, 369, 837, 405],
-      [797, 402, 825, 424],
-      [847, 423, 880, 410],
-      [880, 410, 899, 415],
-      [921, 420, 959, 438],
-      [959, 438, 989, 391],
-      [989, 391, 1042, 363],
-      [1042, 363, 1111, 329],
-      [953, 476, 1046, 407],
-      [1046, 407, 1102, 394],
-    ]) {
-      for (let i = x; i < end; i++) {
-        const line = y + ((v - y) * (i - x)) / (end - x);
-        const taper = ease((i - x) / 9) * ease((end - i) / 9);
-        for (let j = Math.max(top, Math.floor(line) - 17); j < line + 24; j++) {
-          const f =
-            taper * ease((j - line + 17) / 10) * ease((line + 24 - j) / 24);
-          if (f > 0) tips.push([4 * ((j - top) * width + i - left), i, j, f]);
-        }
-      }
-    }
-    treetops = { c, pixels, tips, source: pixels.data.slice() };
+  g.save();
+  g.beginPath();
+  g.arc(905, 342, 244, 0, T);
+  g.clip();
+  g.globalCompositeOperation = "screen";
+  for (let i = 0; i < 19; i++) {
+    const x = 1140 + 137 * sin(i * 1.7) - age * (85 + 9 * cos(i));
+    const y = 478 + 36 * sin(i * 3.72) + 6 * cos(age + i);
+    light("gold", x, y, 93 + 33 * sin(i), power * 0.048, 0.16);
   }
-  const { c, pixels, tips, source } = treetops;
-  const out = pixels.data;
-  for (const [p, x, y, weight] of tips) {
-    const breeze = age - (1114 - x) / 360;
-    const dx =
-      power *
-      weight *
-      (1.2 * sin(4 * breeze + y * 0.025) + 0.55 * sin(7 * breeze + 0.18 * x));
-    const q = p + 4 * Math.sign(dx),
-      f = Math.min(1, abs(dx));
-    for (let k = 0; k < 3; k++)
-      out[p + k] = source[p + k] + f * (source[q + k] - source[p + k]);
-  }
-  c.putImageData(pixels, 0, 0);
-  g.drawImage(c.canvas, left, top);
+  g.restore();
 }
 
 // A curled leaf already attached to the photographed strand at its last node.

@@ -251,7 +251,7 @@ function movingRoom(shown = null, age = -1) {
     g.save();
     g.translate(roomFrame.x, roomFrame.y);
     g.scale(roomFrame.s, roomFrame.s);
-    windInTrees(gustAge);
+    windInBasin(gustAge);
     g.restore();
   }
   waterDetail(g, roomFrame, time, rippling ? null : vision.color, 1, {

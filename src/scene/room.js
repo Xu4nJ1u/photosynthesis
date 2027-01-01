@@ -14,7 +14,7 @@ const X = 2.2,
   Y = 3.98,
   Z = -4,
   R = 3.03;
-export function room(canvas) {
+export function room(canvas, extend = null) {
   const renderer = new T.WebGLRenderer({
     canvas,
     antialias: true,
@@ -301,8 +301,10 @@ export function room(canvas) {
           box(x - 0.34, 0.009, z - 0.58 + k * 0.14, 0.14, 0.015, 0.055, black);
       }
     }
-  box(0, -0.37, 0, 25, 0.3, 16, dark);
-  box(0, 8.6, 0, 26, 0.25, 15, dark);
+  // The old fixed view hid the backs of these slabs. From the sill even
+  // a short overhang would cut a straight black edge across the sky.
+  box(0, -0.37, extend ? 2 : 0, 25, 0.3, extend ? 12 : 16, dark);
+  box(0, 8.6, extend ? 1.75 : 0, 26, 0.25, extend ? 11.5 : 15, dark);
   for (let i = 0; i < 6; i++) {
     let z = -3.7 + i * 1.74;
     box(0, 8, z, 22, 0.46, 0.32, steel);
@@ -764,6 +766,21 @@ export function room(canvas) {
       x = 2.72 + random() * 1.9;
     vine(x, 1.55, -2.92, h, 0.106);
   }
+  // Optional walkable extension: share the same batches, materials and lights.
+  const passage = extend?.({
+    s,
+    cam,
+    renderer,
+    far,
+    sunPoint,
+    box,
+    rod,
+    cable,
+    rock,
+    bush,
+    vine,
+    light,
+  });
   batch(
     solids.filter((q) => q.g !== leafgeo),
     false,
@@ -863,7 +880,8 @@ export function room(canvas) {
       );
   }
   details(s);
-  const expose = lens(renderer, s, cam, sunPoint);
+  const expose = lens(renderer, s, cam, sunPoint, passage?.vision);
+  if (passage) butterfly.visible = false;
   function resize() {
     let w = innerWidth,
       h = innerHeight;
@@ -874,6 +892,20 @@ export function room(canvas) {
       Math.min(devicePixelRatio, 1.75, 1810 / w, 1290 / h),
     );
     renderer.setSize(w, h, false);
+  }
+  if (passage) {
+    return {
+      ...passage,
+      cam,
+      renderer,
+      render(t) {
+        cam.updateMatrixWorld();
+        motes.position.set(0.25 * sin(t * 0.15), sin(t * 0.25) * 0.19, 0);
+        motes.rotation.y = 0.015 * t;
+        passage.update(t);
+        expose();
+      },
+    };
   }
   resize();
   function render(t, yaw, pitch) {

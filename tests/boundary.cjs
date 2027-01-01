@@ -504,7 +504,8 @@ async function player(b) {
   assert.equal(source.split("幸得先生").length, 2);
   assert(
     !/THANKS|XYJ/.test(
-      source.replace(/data:image\/jpeg;base64,[A-Za-z0-9+/=]+/g, ""),
+      source.replace(/data:image\/jpeg;base64,[A-Za-z0-9+/=]+/g, "")
+        .replace(/<script id="naiwa" type="application\/octet-stream">[A-Za-z0-9+/=]+<\/script>/g, ""),
     ),
   );
   assert(!/回到手册|草案|批注|<!--LETTER|localhost|node_modules/.test(source));

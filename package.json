@@ -4,9 +4,11 @@
   "description": "光合作用 · 研究生计算机视觉课程作品，一款第一人称视觉解谜游戏。",
   "scripts": {
     "build": "npm run build:game && npm run build:scene",
-    "build:game": "node scripts/build-game.cjs",
+    "build:game": "node scripts/build-game.cjs && node scripts/build-passage.cjs --release",
+    "build:preview": "node scripts/build-passage.cjs --preview",
     "build:scene": "node scripts/build-scene.cjs",
-    "test": "npm run build && node tests/awakening.cjs && node tests/boundary.cjs && node tests/journey.cjs && node tests/scene.cjs"
+    "test:final": "node tests/passage.cjs --story",
+    "test": "npm run build && node tests/awakening.cjs && node tests/boundary.cjs && node tests/journey.cjs && npm run test:final && node tests/scene.cjs"
   },
   "dependencies": {
     "three": "^0.171.0"

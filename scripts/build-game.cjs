@@ -2,8 +2,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const root = path.resolve(__dirname, "..");
 const source = path.join(root, "src/game");
-const read = (file) => fs.readFileSync(path.join(source, file), "utf8");
-const jpg = fs.readFileSync(path.join(source, "room.jpg")).toString("base64");
+const read = (file) =>
+  fs.readFileSync(path.join(source, file), "utf8").replaceAll("\r\n", "\n");
+const jpg = fs
+  .readFileSync(path.join(source, "room-wastes.jpg"))
+  .toString("base64");
 const assemble = (source) =>
   source.replace(
     /\/\*(BRUSH|BLADES|STROKE|ROUTE|EDGES|MORSE|SHAPES|VISION|BOTANY|HAND|MIRROR|OBSERVE|MOTION|ENCOUNTER|VIEWPORT|MONITOR|FRAGMENTS|GLASS|REFRACTION|SHARD|DEWDROP|WATER|REFLECTION|NOISE)\*\//g,
@@ -40,7 +43,7 @@ const boundary = read("boundary.html")
 function page(title, part, note = dedication) {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">${note}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link rel="icon" href="data:,"><style>body{margin:0;background:#03090a}${read("viewport.css")}</style></head><body><img id="scene" hidden alt="" src="data:image/jpeg;base64,${jpg}">${part}</body></html>`;
 }
-// The public page contains only the playable story, not the design handbook.
+// Kept in dist for the historic 2D tests, never the public index.
 const player = (prologue + boundary).replaceAll("退出试演", "退出");
 const names = ["苏醒", "边界", "明暗", "杂音", "萌芽", "流动", "重构", "新生"];
 function chapterPage(stage) {
@@ -53,7 +56,7 @@ function buildGame() {
   fs.mkdirSync(path.join(root, "docs"), { recursive: true });
   fs.mkdirSync(path.join(root, "dist"), { recursive: true });
   for (const [file, html] of [
-    ["docs/index.html", page("光合作用", player)],
+    ["dist/legacy.html", page("光合作用", player)],
     ["dist/awakening.html", page("光合作用 · 苏醒", prologue, "")],
     ["dist/boundary.html", page("光合作用 · 边界", boundary)],
     ...names
@@ -62,5 +65,13 @@ function buildGame() {
   ])
     fs.writeFileSync(path.join(root, file), html);
 }
-module.exports = { buildGame, prologue, boundary, jpg, dedication };
+module.exports = {
+  buildGame,
+  player,
+  letter,
+  prologue,
+  boundary,
+  jpg,
+  dedication,
+};
 if (require.main === module) buildGame();

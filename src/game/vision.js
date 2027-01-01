@@ -99,7 +99,7 @@ function createVision(image) {
                 ? 2 + (b - r) / d
                 : 4 + (r - green) / d;
         hue = hue < 0 ? 360 + hue * 60 : hue * 60;
-        // 窗内的山林也有灰绿色，只有高饱和度的垂藤应当越过窗缘。
+        // 窗外废墟的暗部不参与分色，保留窗缘前的垂藤。
         const dist2 = (x - 905) ** 2 + (y - 342) ** 2;
         const windowMask =
           (1 - ramp(dist2, 244 ** 2, 258 ** 2)) * (1 - ramp(y, 551, 566));
