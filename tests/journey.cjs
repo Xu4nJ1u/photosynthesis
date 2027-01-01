@@ -465,24 +465,82 @@ async function settleTelevision(p, touch) {
   await p.keyboard.press("0");
   await step(p, 400, "observe", 3);
 }
-// Compare rendered pixels independently of the controller state. Count isolated
-// points in the flight corridor, away from the current butterfly and window rim.
-async function lightTrail(p) {
-  return p.locator("#field").evaluate((c) => {
-    const image = c.getContext("2d").getImageData(745, 217, 180, 190).data;
-    let spots = 0;
-    for (let y = 4; y < 186; y++)
-      for (let x = 4; x < 176; x++) {
-        const i = (y * 180 + x) * 4;
-        if (
-          image[i + 1] > 205 &&
-          image[i] > 237 &&
-          image[i + 1] - Math.max(image[i + 17], image[i - 15]) > 16
-        )
-          spots++;
-      }
-    return spots;
+// Sample both lobes in room coordinates. The moving wing centroids can fall
+// either side of the ideal path, while the still arcs sit on the path itself.
+async function lightTrail(p, radius = 0) {
+  return p.locator("#field").evaluate((c, { pose: [u, v, r], path, radius }) => {
+    const s = Math.min(c.width / 1440, c.height / 900),
+      cx = c.width / 2 + (u - 720) * s, cy = c.height / 2 + (v - 450) * s,
+      pad = Math.round(radius * s), w = Math.ceil(r * s) + pad + 1,
+      h = Math.ceil(r * s / 2) + pad + 1,
+      left = Math.floor(cx) - w, top = Math.floor(cy) - h,
+      data = c.getContext("2d").getImageData(left, top, 2 * w, 2 * h).data;
+    return path.map(([a, b]) => {
+      const x = Math.floor(cx + a * r * s) - left,
+        y = Math.floor(cy + b * r * s) - top, patch = [];
+      for (let j = y - pad; j <= y + pad; j += 2)
+        for (let i = x - pad; i <= x + pad; i += 2) {
+          const k = 4 * (j * 2 * w + i);
+          patch.push(data[k] + data[k + 1] + data[k + 2]);
+        }
+      return patch;
+    });
+  }, { pose: target[5], path: shape(5).slice(0, -1), radius });
+}
+function litSections(lit, clear) {
+  return lit.flatMap((patch, i) =>
+    patch.some((value, j) => value - clear[i][j] > 75) ? [i] : [],
+  );
+}
+async function checkFlight(p, reduced) {
+  const still = reduced && await lightTrail(p);
+  // Frame differencing needs consecutive frames. The flight may already be
+  // 2.4 seconds into its cycle when arriving from the leaf.
+  await p.clock.runFor(1200);
+  await step(p, 0, "observe", 5);
+  if (reduced) {
+    assert.deepEqual(await lightTrail(p), still, "the broken arcs stay still");
+    return still;
+  }
+  const count = () => p.locator("#journey").evaluate((d) => +d.dataset.trail);
+  const samples = await count(), lit = await lightTrail(p, 14);
+  assert(samples > 6, `flight samples before any click: ${samples}`);
+  await frame(p, "flight");
+  await wheelAtClue(p, 5, -200);
+  await p.clock.runFor(16);
+  assert((await fieldZoom(p)) > 1);
+  assert.equal(await count(), 0, "first zoomed frame establishes a new baseline");
+  await p.keyboard.press("0");
+  await p.clock.runFor(16);
+  assert.equal(await fieldZoom(p), 1);
+  assert.equal(await count(), 0);
+  // Compare the same view just 32 ms apart. A short trail should light an
+  // extended part of one loop, beyond the few patches touched by the wings.
+  const bright = litSections(lit, await lightTrail(p, 14));
+  const away = bright.filter((i) => Math.abs(shape(5)[i][0]) > 0.35);
+  assert(away.length > 12 && bright.length < 120, `trail sections: ${bright}`);
+  await p.clock.runFor(640);
+  assert((await count()) > 3, "tracking resumes after zoom");
+}
+async function pinchFlight(p) {
+  const session = await p.context().newCDPSession(p);
+  const touch = (type, points) => session.send("Input.dispatchTouchEvent", {
+    type,
+    touchPoints: points.map(([x, y], id) => ({ id, x, y })),
   });
+  const [x, y] = project(p, ...locations[5]);
+  await touch("touchStart", [[x, y]]);
+  await touch("touchMove", [[x - 30, y]]);
+  await step(p, 32, "draw", 5);
+  await touch("touchStart", [[x - 30, y], [x + 30, y]]);
+  await step(p, 0, "observe", 5);
+  await touch("touchMove", [[x - 50, y], [x + 50, y]]);
+  await touch("touchEnd", []);
+  await session.detach();
+  await step(p, 32, "observe", 5);
+  assert((await fieldZoom(p)) > 1.4, "second finger takes over the stroke");
+  await p.keyboard.press("0");
+  assert.equal(await fieldZoom(p), 1);
 }
 async function pupil(p) {
   return p.locator("#field").evaluate((c) => {
@@ -597,7 +655,9 @@ async function memoryTrial(p, n, touch) {
     assert.equal(await p.getAttribute("#journey", "data-stored"), "7");
 }
 async function play(p, n, touch = false) {
-  await step(p, 80, "observe", n);
+  await step(p, n === 5 ? 0 : 80, "observe", n);
+  const stillArcs = n === 5 && await checkFlight(p, touch);
+  if (n === 5 && touch) await pinchFlight(p);
   const before = await pixels(p);
   assert(before.black < 0.97);
   assert.equal(await p.getAttribute("#journey", "data-found"), "false");
@@ -616,7 +676,7 @@ async function play(p, n, touch = false) {
   await step(p, 900, "observe", n);
   assert.equal(await p.getAttribute("#journey", "data-found"), "false");
   assert.equal(await p.getAttribute("#journey", "data-stored"), "0");
-  const direct = n === 2 || n === 3 || n === 4;
+  const direct = n >= 2 && n <= 5;
   if (direct) {
     // A tap on the clue or a circle over it returns to the room without a hint.
     const clue = project(p, ...locations[n]);
@@ -645,6 +705,10 @@ async function play(p, n, touch = false) {
       assert((await fieldZoom(p)) > 2, "release keeps the close-up");
       await wheelAtClue(p, n, 500);
     }
+    if (n === 5 && !touch) {
+      await wheelAtClue(p, n, -200);
+      assert((await fieldZoom(p)) > 1, "wheel works immediately after release");
+    }
     await step(p, 1360, "snap", n);
     if (n === 4 && !touch)
       assert.equal(await fieldZoom(p), 1, "wheel pulls back during snap");
@@ -655,7 +719,7 @@ async function play(p, n, touch = false) {
   }
   // The leaf already tested pulling back in snap. Reverse the order elsewhere.
   const zoomInSnap = !touch && n !== 4;
-  if (zoomInSnap) await wheelAtClue(p, n, -200);
+  if (zoomInSnap && n !== 5) await wheelAtClue(p, n, -200);
   await step(p, direct ? 100 : 1000, "reveal", n);
   if (zoomInSnap) {
     assert((await fieldZoom(p)) > 1, `zoom carries through snap at stage ${n}`);
@@ -665,12 +729,12 @@ async function play(p, n, touch = false) {
   }
   if (n === 4) await revealLeaf(p, touch);
   else if (direct) {
-    await step(p, touch ? 1300 : 3350, "reveal", n);
+    if (n === 5 && !touch) {
+      await step(p, 1350, "reveal", n);
+      await frame(p, "echo");
+      await step(p, 2000 - 32, "reveal", n);
+    } else await step(p, touch ? 1300 : 3350, "reveal", n);
     await step(p, 250, "done", n);
-  }
-  if (n === 5 && !touch) {
-    await step(p, 1350, "reveal", n);
-    await frame(p, "echo");
   }
   if (n === 7 && !touch) {
     await step(p, 5500, "reveal", n);
@@ -681,7 +745,17 @@ async function play(p, n, touch = false) {
     const after = await pixels(p);
     if (n === 2 || n === 3)
       assert(after.color < 0.003 && after.gray > 0.32, JSON.stringify(after));
-    if (n === 4) assert(after.color > 0.42);
+    if (n === 4 || n === 5) assert(after.color > 0.42);
+    if (stillArcs) {
+      // Once repaired, the same stationary scene has no guide. Look for
+      // separated lit sections on both lobes, leaving gaps to infer the path.
+      const bright = litSections(stillArcs, await lightTrail(p));
+      for (const start of [0, 120]) {
+        const hits = bright.filter((i) => i >= start && i < start + 120);
+        assert(hits.length > 12 && hits.length < 95, `static arcs: ${hits}`);
+        assert(hits.some((i, j) => j > 0 && i - hits[j - 1] > 6), `arc gaps: ${hits}`);
+      }
+    }
     if (n === 6)
       assert.equal(await p.textContent("#jWhisper"), "行动系统 · 离线");
     if (!touch) await frame(p, "done-" + n);
@@ -689,6 +763,23 @@ async function play(p, n, touch = false) {
     if (n === 4) {
       await step(p, 2150, "done", n);
       await step(p, 220, "observe", 5);
+    } else if (n === 5) {
+      if (touch) await step(p, 2600, "done", 5);
+      else {
+        await step(p, 3240, "done", 5);
+        // The wings enter the near plane without zooming the room camera.
+        assert.equal(await fieldZoom(p), 1);
+        const orange = await p.locator('#field').evaluate(c => {
+          const data = c.getContext('2d').getImageData(c.width/2-110,c.height/2-110,220,220).data;
+          let pixels = 0;
+          for (let i=0; i<data.length; i+=4)
+            if (data[i]>170 && data[i]-data[i+2]>100) pixels++;
+          return pixels;
+        });
+        assert(orange > 1500, `near wings: ${orange}`);
+        await step(p, 2460, "done", 5);
+      }
+      await until(p, "observe", 6, 500);
     } else {
       if (direct) await step(p, 2750, "done", n);
       await until(p, "observe", n + 1, direct ? 500 : 5000);
@@ -966,6 +1057,12 @@ async function verify(b) {
       await step(p, 100, "observe", 4);
       await stroke(p, leafInk(p, false, true), false, 4);
       await step(p, 0, "snap", 4);
+    }
+    if (n === 5) {
+      // Opposite direction to the full journey, with no discovery tap or warm-up.
+      await p.keyboard.press("0");
+      await stroke(p, ink(p, 5).reverse(), false, 5);
+      await step(p, 0, "snap", 5);
     }
     await p.close();
   }

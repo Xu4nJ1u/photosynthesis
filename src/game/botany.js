@@ -82,19 +82,7 @@ const drawButterfly = (() => {
     }
   }
   const thorax = path("M-3 -13 Q-7 -9 -4 3 Q-3 24 0 32 Q3 24 4 3 Q7 -9 3 -13Z");
-  function drawButterfly(ctx, x, y, r, spread = 1, angle = 0) {
-    if (!(r > 0)) return;
-    if (!wings) prepareWings();
-    const c = ctx,
-      s = clamp(spread);
-    c.save();
-    c.translate(x, y);
-    c.rotate(angle);
-    c.scale(r / 100, r / 100);
-    c.lineJoin = "round";
-    c.lineCap = "round";
-    c.save();
-    c.scale(0.085 + 0.915 * s, 1);
+  function paintWings(c) {
     c.clip(wings);
     fill(
       c,
@@ -148,7 +136,51 @@ const drawButterfly = (() => {
     fill(c, pores, "#fff9d532");
     fill(c, flecks, "#5b120018");
     line(c, wings, "#fff4b4", 2);
-    c.restore();
+  }
+  // Project the two wings about separate hinges. The longitudinal axis is
+  // shared with the abdomen, so pitching forward shortens all three together.
+  function hingedWings(c, { forward: [x, y, z], bank, beat }) {
+    const u = cos(bank),
+      v = sin(bank),
+      d = x * u + y * v;
+    // Rotate the lateral axis from a head-on pose into the flight plane.
+    const rx = u - (x * d) / (1 + z),
+      ry = v - (y * d) / (1 + z),
+      rz = -d;
+    const nx = ry * z - rz * y,
+      ny = rz * x - rx * z;
+    for (const side of [-1, 1]) {
+      const a = rx * cos(beat) + side * nx * sin(beat);
+      const b = ry * cos(beat) + side * ny * sin(beat);
+      if (abs(b * x - a * y) < 0.003) continue;
+      c.save();
+      c.transform(a, b, -x, -y, 0, 0);
+      c.beginPath();
+      c.rect(0, -110, side * 110, 220);
+      c.clip();
+      paintWings(c);
+      c.restore();
+    }
+  }
+  function drawButterfly(c, x, y, r, spread = 1, angle = 0, pose = null) {
+    if (!(r > 0)) return;
+    if (!wings) prepareWings();
+    c.save();
+    c.translate(x, y);
+    c.scale(r / 100, r / 100);
+    c.lineJoin = "round";
+    c.lineCap = "round";
+    if (pose) hingedWings(c, pose);
+    c.rotate(angle);
+    if (!pose) {
+      c.save();
+      c.scale(0.085 + 0.915 * clamp(spread), 1);
+      paintWings(c);
+      c.restore();
+    }
+    const length = pose ? hypot(pose.forward[0], pose.forward[1]) : 1;
+    c.save();
+    c.scale(1, length);
     fill(
       c,
       thorax,
@@ -160,6 +192,8 @@ const drawButterfly = (() => {
       ),
     );
     line(c, thorax, "#261815", 1.2);
+    c.restore();
+    c.translate(0, 14 * (1 - length));
     oval(c, 0, -14, 4.2, 4.6, "#28170f");
     for (const side of [-1, 1]) {
       c.save();

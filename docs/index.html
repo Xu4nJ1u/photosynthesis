@@ -1452,6 +1452,7 @@ if(standalone)init();
   #journey[data-stage="2"] #field,
   #journey[data-stage="3"] #field,
   #journey[data-stage="4"] #field,
+  #journey[data-stage="5"] #field,
   #journey[data-phase="draw"] #field {
     cursor: none;
   }
@@ -2535,6 +2536,23 @@ function dewFlex(age) {
     load * cos(25 * flight) * Math.exp(-9 * flight) * (1 - ease(flight / 0.58))
   );
 }
+// Only moving objects retain past exposures. Sample their earlier room poses,
+// not the last screen frame: panning and zooming must never smear the room.
+function afterimages(g, time, interval, pose, paint, resolved, opacity) {
+  if (reduced()) return;
+  const current = pose(time);
+  for (let i = 3; i > 0; i--) {
+    const past = pose(time - i * interval);
+    if (!past) continue;
+    const strength =
+      ease(distance(current, past) / 8) * (1 - (resolved?.(past) ?? 0));
+    if (strength < 0.005) continue;
+    g.save();
+    g.globalAlpha *= (opacity * strength * (4 - i)) / 3;
+    paint(past);
+    g.restore();
+  }
+}
 const drawDew = (() => {
   const stem = new Path2D(
     "M685.6 394 C685.4 404 685.65 413 685.55 417 C685.2 444 666 462 666 490 C666 510 668 521 656 531 C669 522 668 508 668 490 C668 463 687.6 445 687.05 417 Q686.95 404 686.6 394Z",
@@ -2565,7 +2583,7 @@ const drawDew = (() => {
 
   // A small train of dust crosses the window from right to left. Two short,
   // tapering catches of light ride the same current, behind the leaves.
-  function breeze(g, phase, power) {
+  function breeze(g, phase, power, resolved) {
     if (power <= 0 || reduced()) return;
     g.save();
     g.globalCompositeOperation = "lighter";
@@ -2577,14 +2595,18 @@ const drawDew = (() => {
       const u = (phase - 0.29 * i) / 2.65;
       if (u <= 0 || u >= 1) continue;
       const lane = i ? 26 : -7;
-      const [x] = track(u, lane),
-        len = i ? 56 : 86;
+      const p = track(u, lane),
+        [x] = p;
+      // The long silver streak is a sensor artefact, not an object in the air.
+      const blur = 1 - (resolved?.(p) ?? 0);
+      if (blur <= 0) continue;
+      const len = (i ? 56 : 86) * blur;
       const glimmer = g.createLinearGradient(x, 0, x + len, 0);
       glimmer.addColorStop(0, "#ffffff00");
       glimmer.addColorStop(0.21, "#ffffff66");
       glimmer.addColorStop(0.57, "#ffffff24");
       glimmer.addColorStop(1, "#ffffff00");
-      g.globalAlpha = power * sin(PI * u) ** 2 * (i ? 0.62 : 0.85);
+      g.globalAlpha = power * blur * sin(PI * u) ** 2 * (i ? 0.62 : 0.85);
       g.strokeStyle = glimmer;
       g.lineWidth = i ? 0.7 : 1.05;
       g.beginPath();
@@ -2618,7 +2640,15 @@ const drawDew = (() => {
     g,
     age,
     tone,
-    { wind = 0, time = 0, foliage = 0, front = null } = {},
+    {
+      wind = 0,
+      time = 0,
+      foliage = 0,
+      front = null,
+      resolved = null,
+      hint = wind,
+      gustAge = -1,
+    } = {},
   ) {
     const t = reduced() ? 3.65 : age;
     const flight = Math.max(0, t - 4.12),
@@ -2626,20 +2656,20 @@ const drawDew = (() => {
       pull = ease((t - 3.52) / 0.6);
     const bend = dewFlex(t);
     const phase = time % 5.6;
-    const drift = wind;
-    // The gust reaches the stem just after the first motes. A delayed,
-    // smaller return swings the blade back without resizing its silhouette.
+    // Sample the same oscillation for the blade and its earlier exposures.
+    // A stronger gust travels down the stem just after the repair.
     const gust = (delay) => {
       if (reduced()) return 0;
       const t = phase - delay;
-      return (
-        drift *
-        (ease((t - 0.66) / 1.14) * (1 - ease((t - 1.92) / 1.62)) -
-          0.12 * ease((t - 2.97) / 0.72) * (1 - ease((t - 3.7) / 1.05)))
-      );
+      const usual =
+        ease((t - 0.66) / 1.14) * (1 - ease((t - 1.92) / 1.62)) -
+        0.12 * ease((t - 2.97) / 0.72) * (1 - ease((t - 3.7) / 1.05));
+      const a = gustAge - delay;
+      const surge = ease((a - 0.24) / 0.85) * (1 - ease((a - 1.2) / 1.35));
+      return wind * (usual + (1.14 - usual) * surge);
     };
     const sway = 2 * gust(0.16) - 1;
-    const light = wind * (reduced() ? 0.86 : 0.76 - 0.24 * sway);
+    const light = hint * (reduced() ? 0.86 : 0.76 - 0.24 * sway);
     const color = (edge, gray, rgb, level = foliage, alpha = 1) => {
       const value = edge + (gray - edge) * tone;
       return `rgba(${rgb.map((v) => Math.round(value + (v - value) * level)).join(",")},${alpha})`;
@@ -2698,7 +2728,41 @@ const drawDew = (() => {
     }
     g.save();
     g.lineCap = g.lineJoin = "round";
-    breeze(g, phase, drift);
+    breeze(g, phase, wind, resolved);
+    // Keep the target leaf readable. Only the moving neighbours leave echoes,
+    // pivoting at the real petiole rather than translating a whole vine.
+    function swayingLeaf(base, sx, sy, angle, swing, delay) {
+      function pose(offset) {
+        const [x, y] = base(-offset);
+        const a = angle + swing * gust(delay - offset);
+        return [
+          x - 52 * sx * cos(a) - 38 * sy * sin(a),
+          y - 52 * sx * sin(a) + 38 * sy * cos(a),
+          x,
+          y,
+          a,
+        ];
+      }
+      if (wind)
+        afterimages(
+          g,
+          0,
+          0.105,
+          pose,
+          ([, , x, y, a]) => {
+            g.translate(x, y);
+            g.rotate(a);
+            g.scale(sx, sy);
+            g.fillStyle = color(63, 116, bladeGreen);
+            g.fill(blade);
+            line(rim, color(220, 235, veinGreen), 1.5);
+          },
+          resolved,
+          0.31,
+        );
+      const [, , x, y, a] = pose(0);
+      leaf(x, y, sx, sy, a);
+    }
     // Overlap the last 23 pixels of the photographed vine. Its narrow amber
     // edge at (686,416) becomes a shaded green stem below the window.
     function stemTint(edge, mono, leafColor, original) {
@@ -2724,17 +2788,19 @@ const drawDew = (() => {
       g.fill(stem);
       line(shoots, stemLight, 1.1);
       // Fixed-length petiole, attached to the same node in every chapter.
-      const theta = 0.47 + 0.29 * gust(0.05);
-      const jointX = 667 - 26 * cos(theta),
-        jointY = 490 + 26 * sin(theta);
+      const joint = (ago) => {
+        const theta = 0.47 + 0.29 * gust(0.05 + ago);
+        return [667 - 26 * cos(theta), 490 + 26 * sin(theta)];
+      };
+      const [jointX, jointY] = joint(0);
       const petiole = new Path2D();
       petiole.moveTo(667, 490);
       petiole.quadraticCurveTo(654, 489 + 5 * gust(0), jointX, jointY);
       line(petiole, stemShadow, 2.15);
       line(petiole, stemLight, 0.9);
-      leaf(671, 450, 0.45, 0.36, 0.37 - 0.18 * gust(0.03));
-      leaf(681, 474, -0.48, 0.54, 0.14 + 0.24 * gust(-0.09));
-      leaf(677, 522, -0.46, 0.62, 0.32 + 0.16 * gust(0.23));
+      swayingLeaf(() => [671, 450], 0.45, 0.36, 0.37, -0.18, 0.03);
+      swayingLeaf(() => [681, 474], -0.48, 0.54, 0.14, 0.24, -0.09);
+      swayingLeaf(() => [677, 522], -0.46, 0.62, 0.32, 0.16, 0.23);
       leaf(656, 531, 1, 1, 0, true);
       g.save();
       const overlap = clamp(gust(0.16));
@@ -2743,7 +2809,7 @@ const drawDew = (() => {
         g.shadowBlur = 3 * g.getTransform().a;
         g.shadowOffsetY = 2 * g.getTransform().a;
       }
-      leaf(jointX, jointY, 0.67, 0.53, 0.19 - 1.13 * gust(0.16));
+      swayingLeaf(joint, 0.67, 0.53, 0.19, -1.13, 0.16);
       g.restore();
     }
     // The animated plant is drawn in room coordinates, clipped by the same
@@ -2765,37 +2831,45 @@ const drawDew = (() => {
 
     // Preserve the original trajectory and droplet size across chapters.
     const radius = 1.15 + 4.25 * Math.sqrt(growth);
-    const stretch = pull * (1 - ease(flight / 0.09));
-    const top = 1 + 1.08 * stretch;
     const startY = 569 + 3 * growth + 1.5 * pull + radius * (1 + 1.08 * pull);
-    const u = flight / (4.7 - 4.12);
-    const y = startY + (804 - startY) * u * u;
-    g.translate(604, y);
-    g.scale(radius * (1 - 0.11 * stretch), radius);
-    const neck = 0.56 - 0.51 * stretch;
-    g.beginPath();
-    g.moveTo(0, -top);
-    g.bezierCurveTo(neck, -top, 1, -0.56, 1, 0);
-    g.bezierCurveTo(1, 1.34, -1, 1.34, -1, 0);
-    g.bezierCurveTo(-1, -0.56, -neck, -top, 0, -top);
-    const water = g.createLinearGradient(0, -top, 0, 1);
-    water.addColorStop(0, gray(68, 176));
-    water.addColorStop(0.58, gray(5, 35, 0.9));
-    water.addColorStop(1, gray(109, 214));
-    g.fillStyle = water;
-    g.fill();
-    g.lineWidth = 0.95 / radius;
-    g.strokeStyle = gray(241, 221);
-    g.stroke();
-    g.fillStyle = "#fff";
-    g.beginPath();
-    g.ellipse(0.38, -0.39, 0.18, 0.29, -0.56, 0, T);
-    g.fill();
-    g.beginPath();
-    g.arc(0, 0, 0.72, 0.51 * PI, 0.8 * PI);
-    g.lineWidth = 0.19;
-    g.strokeStyle = "#fff";
-    g.stroke();
+    function dropAt(seconds) {
+      if (seconds < 0) return null;
+      const u = seconds / (dropPeriod - 4.12);
+      return [604, startY + (fallPoint[1] - startY) * u * u, seconds];
+    }
+    function drawDrop([x, y, seconds]) {
+      const stretch = pull * (1 - ease(seconds / 0.09));
+      const top = 1 + 1.08 * stretch;
+      g.translate(x, y);
+      g.scale(radius * (1 - 0.11 * stretch), radius);
+      const neck = 0.56 - 0.51 * stretch;
+      g.beginPath();
+      g.moveTo(0, -top);
+      g.bezierCurveTo(neck, -top, 1, -0.56, 1, 0);
+      g.bezierCurveTo(1, 1.34, -1, 1.34, -1, 0);
+      g.bezierCurveTo(-1, -0.56, -neck, -top, 0, -top);
+      const water = g.createLinearGradient(0, -top, 0, 1);
+      water.addColorStop(0, gray(68, 176));
+      water.addColorStop(0.58, gray(5, 35, 0.9));
+      water.addColorStop(1, gray(109, 214));
+      g.fillStyle = water;
+      g.fill();
+      g.lineWidth = 0.95 / radius;
+      g.strokeStyle = gray(241, 221);
+      g.stroke();
+      g.fillStyle = "#fff";
+      g.beginPath();
+      g.ellipse(0.38, -0.39, 0.18, 0.29, -0.56, 0, T);
+      g.fill();
+      g.beginPath();
+      g.arc(0, 0, 0.72, 0.51 * PI, 0.8 * PI);
+      g.lineWidth = 0.19;
+      g.strokeStyle = "#fff";
+      g.stroke();
+    }
+    if (flight > 0)
+      afterimages(g, flight, 0.035, dropAt, drawDrop, resolved, 0.35);
+    drawDrop(dropAt(flight));
     g.restore();
   };
 })();
@@ -2923,6 +2997,23 @@ function waterDetail(g, view, time, layer, tone = 0, leaf) {
       g.beginPath();
       g.ellipse(dx * p, -560 * age * (life - age), size, size * 1.3, 0, 0, T);
       g.fillStyle = `rgba(255,255,255,${1 - p * p})`;
+      g.fill();
+    }
+    g.restore();
+  }
+  // Wind catches the surface below the glass. The very short highlights
+  // cross the existing floor without adding a painted water boundary.
+  if (leaf?.gustAge > 0.75 && leaf.gustAge < 3.75) {
+    const k = (leaf.gustAge - 0.75) / 3;
+    g.save();
+    g.globalCompositeOperation = "screen";
+    for (let i = 0; i < 14; i++) {
+      const x = 705 - 181 * k + 65 * sin(i * 7.6),
+        y = 807 + 33 * cos(i * 8.3) + 8 * k;
+      g.globalAlpha = 0.34 * sin(PI * k) ** 2 * sin(i * 3.8 + k * 8) ** 2;
+      g.beginPath();
+      g.ellipse(x, y, 9 + 6 * cos(i), 0.68, -0.06, 0, T);
+      g.fillStyle = "#ffe7ad";
       g.fill();
     }
     g.restore();
@@ -3867,7 +3958,7 @@ function mountJourney() {
     modeAt,
     foundAt,
     endingAt;
-  // Only chapters 5–7 still require discovery before drawing an afterimage.
+  // Only chapters 6–7 still require discovery before drawing an afterimage.
   const ready = () => (stage === 6 ? stored === 7 : foundAt !== null);
   const attention = () =>
     foundAt === null ? 0 : reduced() ? 1 : ease((now() - foundAt) / 0.65);
@@ -3907,7 +3998,6 @@ function mountJourney() {
         (x - u) / Math.max(a, 22 / roomFrame.s),
         (y - v) / Math.max(b, 22 / roomFrame.s),
       ) <= 1;
-    if (stage === 5) return flightPoints.some(([u, v]) => hit([u, v, 64, 64]));
     return hit(stage === 6 ? fragmentSites[mode] : sites[stage]);
   }
   function remember(t, point) {
@@ -4674,19 +4764,7 @@ const drawButterfly = (() => {
     }
   }
   const thorax = path("M-3 -13 Q-7 -9 -4 3 Q-3 24 0 32 Q3 24 4 3 Q7 -9 3 -13Z");
-  function drawButterfly(ctx, x, y, r, spread = 1, angle = 0) {
-    if (!(r > 0)) return;
-    if (!wings) prepareWings();
-    const c = ctx,
-      s = clamp(spread);
-    c.save();
-    c.translate(x, y);
-    c.rotate(angle);
-    c.scale(r / 100, r / 100);
-    c.lineJoin = "round";
-    c.lineCap = "round";
-    c.save();
-    c.scale(0.085 + 0.915 * s, 1);
+  function paintWings(c) {
     c.clip(wings);
     fill(
       c,
@@ -4740,7 +4818,51 @@ const drawButterfly = (() => {
     fill(c, pores, "#fff9d532");
     fill(c, flecks, "#5b120018");
     line(c, wings, "#fff4b4", 2);
-    c.restore();
+  }
+  // Project the two wings about separate hinges. The longitudinal axis is
+  // shared with the abdomen, so pitching forward shortens all three together.
+  function hingedWings(c, { forward: [x, y, z], bank, beat }) {
+    const u = cos(bank),
+      v = sin(bank),
+      d = x * u + y * v;
+    // Rotate the lateral axis from a head-on pose into the flight plane.
+    const rx = u - (x * d) / (1 + z),
+      ry = v - (y * d) / (1 + z),
+      rz = -d;
+    const nx = ry * z - rz * y,
+      ny = rz * x - rx * z;
+    for (const side of [-1, 1]) {
+      const a = rx * cos(beat) + side * nx * sin(beat);
+      const b = ry * cos(beat) + side * ny * sin(beat);
+      if (abs(b * x - a * y) < 0.003) continue;
+      c.save();
+      c.transform(a, b, -x, -y, 0, 0);
+      c.beginPath();
+      c.rect(0, -110, side * 110, 220);
+      c.clip();
+      paintWings(c);
+      c.restore();
+    }
+  }
+  function drawButterfly(c, x, y, r, spread = 1, angle = 0, pose = null) {
+    if (!(r > 0)) return;
+    if (!wings) prepareWings();
+    c.save();
+    c.translate(x, y);
+    c.scale(r / 100, r / 100);
+    c.lineJoin = "round";
+    c.lineCap = "round";
+    if (pose) hingedWings(c, pose);
+    c.rotate(angle);
+    if (!pose) {
+      c.save();
+      c.scale(0.085 + 0.915 * clamp(spread), 1);
+      paintWings(c);
+      c.restore();
+    }
+    const length = pose ? hypot(pose.forward[0], pose.forward[1]) : 1;
+    c.save();
+    c.scale(1, length);
     fill(
       c,
       thorax,
@@ -4752,6 +4874,8 @@ const drawButterfly = (() => {
       ),
     );
     line(c, thorax, "#261815", 1.2);
+    c.restore();
+    c.translate(0, 14 * (1 - length));
     oval(c, 0, -14, 4.2, 4.6, "#28170f");
     for (const side of [-1, 1]) {
       c.save();
@@ -6020,8 +6144,13 @@ function inRoom(layer, paint) {
   g.drawImage(layer, 0, 0);
   if (stage >= 5) {
     const color = layer === scene.edges ? 0 : 1;
-    drawDew(g, (leafTime + clock) % dropPeriod, color, {
+    const time = leafTime + clock;
+    drawDew(g, time % dropPeriod, color, {
+      wind: 1,
+      time,
       foliage: color,
+      hint: 0,
+      resolved: motionClear,
     });
   }
   if (stage >= 4 && receiver && layer !== scene.edges) monitor();
@@ -6097,7 +6226,8 @@ function createReceiver() {
   function sample(t, solved = false, preview = false) {
     const rate = noiseRate;
     const next = noiseFrame(t);
-    const steps = stamp < 0 ? 1 : Math.min(4 * rate, next - stamp);
+    const steps =
+      stamp < 0 || next < stamp ? 1 : Math.min(4 * rate, next - stamp);
     if (steps <= 0 && (!solved || count === limit)) return;
     stamp = next;
     // A partly cropped screen still receives a signal when its centre leaves view.
@@ -6143,11 +6273,10 @@ function createReceiver() {
     },
   };
 }
-let receiver,
-  tracker,
-  flightPoints = [];
+let receiver, tracker;
 function resetClues() {
   delete panel.dataset.samples;
+  if (stage !== 5) delete panel.dataset.trail;
   if (stage === 3) receiver = createReceiver();
   else if (stage < 3) receiver = null;
   panel.dataset.stored = "0";
@@ -6163,7 +6292,7 @@ function leafRoom(layer, wind, a = 0, refracted = false, front = null) {
     clock,
     layer === vision.gray && !refracted ? layer : null,
     1,
-    { wind, time: clock, foliage, front },
+    { wind: stage === 4 ? 1 : wind, hint: wind, time: clock, foliage, front },
   );
   g.save();
   g.translate(roomFrame.x, roomFrame.y);
@@ -6182,13 +6311,11 @@ function leafRoom(layer, wind, a = 0, refracted = false, front = null) {
     g.restore();
   }
   if (a > 4) {
-    // Lift from an existing flower, then join the figure-eight at its crossing.
-    const k = ease((a - 4.8) / 3);
-    const x = 974 + 70 * sin(PI * k) - 45 * k,
-      y = 679 - 282 * k;
-    const flap = reduced() ? 0.62 : 0.62 + 0.37 * sin(22 * (a - 7.8));
+    const flightTime = a - durations[4];
     g.globalAlpha = ease((a - 4) / 0.8);
-    drawButterfly(g, x, y, 17 + 4 * k, flap, 0.23 + 0.61 * k);
+    autumnLeaf(0);
+    butterflyAt(reduced() ? 0 : flightTime);
+    if (flightTime >= 0) movingDust(flightTime, null);
   }
   g.restore();
 }
@@ -6225,9 +6352,7 @@ function observe(t) {
       leafRoom(vision.gray, 1);
       break;
     case 5:
-      inRoom(vision.color, () => {
-        flight(time, focus);
-      });
+      movingRoom();
       break;
     case 6:
       inRoom([scene.edges, vision.isolate, vision.color][mode], () => {
@@ -6279,9 +6404,7 @@ function reward(a) {
       leafRoom(vision.color, 0, a);
       break;
     case 5:
-      inRoom(vision.color, () => {
-        motionEcho(t, a);
-      });
+      movingRoom(motionClear, a - durations[5]);
       break;
     case 6:
       inRoom(vision.color, () => {});
@@ -6399,93 +6522,202 @@ function createTracker() {
             pos = [(x / tail - W / 2) * 0.01, (y / tail - H / 2) * 0.01, t];
           }
         }
-      if (pos) points.push(pos);
+      // A wing opens and closes several times per second. Dampen the lateral
+      // jumps when the brighter of the two connected components switches.
+      if (pos) {
+        const last = points.at(-1);
+        if (last && t - last[2] < 0.16 && distance(pos, last) < 0.24) {
+          const weight = 1 - Math.exp(-(t - last[2]) / 0.055);
+          pos = [...mix(last, pos, weight), t];
+        }
+        points.push(pos);
+      }
     }
     previousPixels = rgb;
-    points = points.filter((p) => t - p[2] < (failures ? 2.8 : 1.95));
+    points = points.filter((p) => t - p[2] < trailSpan());
+    panel.dataset.trail = points.length;
     return points;
   }
   track.reset = () => {
     points = [];
     previousPixels = null;
     sampled = -1;
+    panel.dataset.trail = "0";
   };
   return track;
 }
-function flight(t, focus) {
-  const q = (t * T) / 7.6,
-    x = sin(q),
-    y = -0.45 * sin(2 * q);
-  if (reduced() && focus) {
-    // Leave broken arcs, still legible against the sun without moving the wings.
-    for (const i of [12, 49, 87, 132, 169, 207]) {
-      const arc = shape(5)
-        .slice(i, i + 19)
-        .map(flightAt);
-      mark(arc, "#1d211cb0", 4);
-      mark(arc, "#ffe2a0", 1.6);
-      light("hot", ...arc.at(-1), 7, 0.85);
+const flightPeriod = 7.6;
+const trailSpan = () => (failures > 1 ? 3.55 : failures ? 2.95 : 2.25);
+// Negative time is the ascent from the flower in Sprout. The shutter sees
+// the same continuous path before and after the crossing into Flow.
+function flightPose(t) {
+  const spread = reduced() ? 0.76 : 0.62 + 0.37 * sin(22 * t);
+  if (t < 0) {
+    // Leave the flower from rest. The final control arm is one second of
+    // eight-shaped flight, matching both velocity components at the join.
+    const u = clamp(1 + t / 3);
+    const k = u * u * (2 - u),
+      v = 1 - k;
+    const speed = (wingSpan * T) / flightPeriod;
+    const bend = [flightCenter[0] - speed, flightCenter[1] + 0.9 * speed];
+    const a = mix([974, 679], [1004, 541], k);
+    const b = mix([1004, 541], bend, k);
+    const c = mix(bend, flightCenter, k);
+    const p = mix(a, b, k),
+      q = mix(b, c, k);
+    const heading = Math.atan2(q[0] - p[0], p[1] - q[1]);
+    return [...mix(p, q, k), 21 - 4 * v, spread, heading];
+  }
+  const q = (t * T) / flightPeriod;
+  const point = flightAt([sin(q), -0.45 * sin(2 * q)]);
+  const turn = Math.atan2(-0.9 * cos(2 * q), cos(q)) + PI / 2;
+  return [...point, 21, spread, turn];
+}
+let wingPrint;
+function wingEcho([x, y, r, spread, turn]) {
+  // Flatten the old wing first, so its overlapping veins fade as one image.
+  if (!wingPrint) {
+    wingPrint = surface(128, 128);
+    drawButterfly(wingPrint.getContext("2d"), 64, 64, 64);
+  }
+  g.translate(x, y);
+  g.rotate(turn);
+  g.scale(0.085 + 0.915 * spread, 1);
+  g.drawImage(wingPrint, -r, -r, 2 * r, 2 * r);
+}
+function butterflyAt(t, resolved = null, sample = null) {
+  const pose = flightPose(t);
+  drawButterfly(g, ...pose);
+  // Read the real wings before adding any synthetic exposures or dust.
+  const points = sample ? sample(t) : [];
+  afterimages(g, t, 0.105, flightPose, wingEcho, resolved, 0.34);
+  return points;
+}
+function quietFlight() {
+  // With motion reduced the player gets separated glimpses of each bank,
+  // not a stationary butterfly with no way to infer the path.
+  for (const start of [0, 39, 66, 107, 131, 163, 186, 218]) {
+    const pts = shape(5)
+      .slice(start, start + 17)
+      .map(flightAt);
+    for (let j = 0; j < pts.length; j += 2) {
+      const k = 0.26 + 0.68 * sin((PI * j) / 16);
+      light("gold", ...pts[j], 9, k * 0.52);
+      light("hot", ...pts[j], 3.5, k);
     }
   }
-  const b = flightAt([x, y]);
-  drawButterfly(
-    g,
-    ...b,
-    21,
-    0.62 + 0.37 * sin(22 * t),
-    Math.atan2(-0.9 * cos(2 * q), cos(q)) + PI / 2,
-  );
-  const points = tracker(t);
-  flightPoints = [b, ...points.map(flightAt)];
+}
+function flight(t, shown = null) {
+  const still = reduced();
+  const body = flightPose(still ? 0 : t);
+  const points = butterflyAt(still ? 0 : t, shown, still ? null : tracker);
   g.save();
   g.globalCompositeOperation = "lighter";
-  g.globalAlpha = 0.12 + 0.88 * focus;
-  for (const [a, c, time] of points) {
-    const power =
-      (1 - ease((t - time) / (failures ? 2.8 : 1.95))) * ease((t - time) / 0.1);
-    light("gold", ...flightAt([a, c]), 15, power * 0.34);
-    light("hot", ...flightAt([a, c]), 4, power * 0.94);
+  const done = phase === "done";
+  if (still && !done) {
+    g.globalAlpha = shown ? 1 - shown(flightCenter) : 1;
+    quietFlight();
+    g.globalAlpha = 1;
   }
-  light("gold", ...b, wingSpan * 0.32, 0.26);
-  if (abs(x) < 0.15)
-    light("hot", ...flightCenter, 27, 0.74 * (1 - abs(x) / 0.15));
+  const span = trailSpan();
+  const held = phase === "draw" ? ease((now() - since) / 0.28) : 0;
+  const strength = 0.82 + 0.18 * held;
+  for (let i = 0; i < points.length; i++) {
+    const [x, y, born] = points[i];
+    const age = t - born;
+    const p = flightAt([x, y]);
+    const resolved = done ? 1 : shown ? shown(p) : 0;
+    const fade = (1 - ease(age / span)) * ease(age / 0.09);
+    const glow = fade * strength * (1 - resolved);
+    // Discrete flecks with uneven spacing, not a bright continuous guide.
+    const seed = born * 73.8;
+    const dx = sin(seed) * age * 2.6;
+    const dy = cos(seed * 1.3) * age * 2.1 - age * age * 1.35;
+    light("gold", p[0] + dx, p[1] + dy, 12 + 3 * sin(seed), glow * 0.32);
+    light(
+      "hot",
+      p[0] + dx,
+      p[1] + dy,
+      3.4 + cos(seed),
+      glow * (0.72 + 0.22 * sin(seed * 2)),
+    );
+    if (cos(seed) > 0.35) light("gold", p[0] - dy, p[1] + dx, 2.7, glow * 0.74);
+  }
+  const crossing = still
+    ? 0.38
+    : 1 - ease(abs(sin((T * t) / flightPeriod)) / 0.25);
+  const pulse = crossing * (done ? 0 : shown ? 1 - shown(flightCenter) : 1);
+  light("gold", ...flightCenter, 41, 0.28 * pulse);
+  light("hot", ...flightCenter, 12, 0.83 * pulse);
+  light("gold", body[0], body[1], 42, 0.18 * (shown ? 1 - shown(body) : 1));
   g.restore();
 }
-function motionEcho(t, age) {
-  const amount = 1 - ease((age - 2) / 2);
-  for (let i = 0; i < 44; i++) {
-    const x = (0.5 + 0.5 * sin(i * 617)) * 1440,
-      y = (0.5 + 0.5 * cos(7 * i)) * 900;
-    for (let j = 0; j <= (amount ? 9 : 0); j++) {
-      const u = t - j * 0.066;
-      light(
-        "hot",
-        x + 26 * cos(u + i),
-        y + 17 * sin(u * 1.15 + i * 62),
-        j ? 3 : 5,
-        j ? 0.19 * amount * (1 - j / 10) : 0.58,
-      );
-    }
+const motionClear = () => 1;
+// Resolved motes are distinct points carried by one current, not new streaks.
+function movingDust(t, shown, gustAge = -1) {
+  if (reduced()) return;
+  g.save();
+  g.globalCompositeOperation = "lighter";
+  for (let i = 1; i <= 63; i++) {
+    const x = 720 + 655 * sin(i * 8.72),
+      y = 435 + 345 * cos(i * 17.15);
+    const gust = ease((gustAge - (1380 - x) / 1200) / 2.45);
+    const p = [
+      x +
+        49 * cos(0.86 * t + i) +
+        7 * sin(1.42 * t + i) -
+        gust * (90 + 44 * sin(i)),
+      y +
+        22 * sin(1.19 * t + i * 0.84) +
+        28 * sin(gust * PI * 2 + i) * sin(gust * PI),
+    ];
+    const f =
+      (0.45 + 0.39 * cos(i * 1.1 + t)) * (0.63 + 0.37 * sin(i * 9) ** 2);
+    const strength = shown ? shown(p) : 0;
+    light("hot", ...p, 2.1 + 1.3 * abs(cos(i)), f * (0.55 + 0.55 * strength));
   }
-  if (amount)
-    study(
-      () => {
-        g.globalAlpha = amount;
-        fan(t, amount);
-      },
-      94,
-      445,
-      38,
-    );
-  const q = (t * T) / 7.6,
-    pos = flightAt([sin(q), -0.45 * sin(2 * q)]);
-  drawButterfly(
-    g,
-    ...pos,
-    21,
-    0.62 + 0.37 * sin(22 * t),
-    Math.atan2(-0.9 * cos(2 * q), cos(q)) + PI / 2,
-  );
+  g.restore();
+}
+function movingRoom(shown = null, age = -1) {
+  const time = leafTime + clock;
+  const rippling = phase === "reveal";
+  const gustAge = reduced() ? -1 : age;
+  if (!rippling) g.drawImage(vision.color, ...roomFrame.rect);
+  if (gustAge >= 0) {
+    g.save();
+    g.translate(roomFrame.x, roomFrame.y);
+    g.scale(roomFrame.s, roomFrame.s);
+    windInTrees(gustAge);
+    g.restore();
+  }
+  waterDetail(g, roomFrame, time, rippling ? null : vision.color, 1, {
+    foliage: 1,
+    wind: 1,
+    hint: 0,
+    time,
+    resolved: shown,
+    gustAge,
+  });
+  g.save();
+  g.translate(roomFrame.x, roomFrame.y);
+  g.scale(roomFrame.s, roomFrame.s);
+  g.lineCap = g.lineJoin = "round";
+  receiver ??= createReceiver();
+  receiver.sample(time, true);
+  monitor();
+  autumnLeaf(Math.max(0, gustAge));
+  if (gustAge < 0) flight(clock, shown);
+  else sunlight(gustAge);
+  movingDust(clock, shown, gustAge);
+  g.restore();
+  if (gustAge >= 0) encounter(gustAge);
+}
+function restoreMotion(progress) {
+  refraction ??= createRefraction(g, vision.color, vision.color, releasePoint);
+  const shown = refraction.draw(progress, roomFrame);
+  movingRoom(shown);
+  const k = ease(progress * 10);
+  light("core", ...roomFrame.point(releasePoint), 8 + 16 * k, 1 - k);
 }
 const fragments6 = [
   [0, 65],
@@ -6553,9 +6785,223 @@ function systems(a) {
   if (a > 3.1) whisper.textContent = "行动系统 · 离线";
 }
 
+  // A gust crosses the porthole after Flow. Displace only the tips of the
+// photographed trees, not the glass, window rim, distant peaks or hanging vine.
+let treetops, nearFocus;
+function windInTrees(age) {
+  const power = ease(age / 0.65) * (1 - ease((age - 3.1) / 2.6));
+  if (!power) return;
+  const left = 776,
+    top = 328,
+    width = 338,
+    height = 191;
+  if (!treetops) {
+    const c = surface(width, height).getContext("2d");
+    c.drawImage(vision.color, -left, -top);
+    const pixels = c.getImageData(0, 0, width, height);
+    const tips = [];
+    // Gaps leave the two branches of the permanent crack untouched.
+    for (const [x, y, end, v] of [
+      [779, 369, 837, 405],
+      [797, 402, 825, 424],
+      [847, 423, 880, 410],
+      [880, 410, 899, 415],
+      [921, 420, 959, 438],
+      [959, 438, 989, 391],
+      [989, 391, 1042, 363],
+      [1042, 363, 1111, 329],
+      [953, 476, 1046, 407],
+      [1046, 407, 1102, 394],
+    ]) {
+      for (let i = x; i < end; i++) {
+        const line = y + ((v - y) * (i - x)) / (end - x);
+        const taper = ease((i - x) / 9) * ease((end - i) / 9);
+        for (let j = Math.max(top, Math.floor(line) - 17); j < line + 24; j++) {
+          const f =
+            taper * ease((j - line + 17) / 10) * ease((line + 24 - j) / 24);
+          if (f > 0) tips.push([4 * ((j - top) * width + i - left), i, j, f]);
+        }
+      }
+    }
+    treetops = { c, pixels, tips, source: pixels.data.slice() };
+  }
+  const { c, pixels, tips, source } = treetops;
+  const out = pixels.data;
+  for (const [p, x, y, weight] of tips) {
+    const breeze = age - (1114 - x) / 360;
+    const dx =
+      power *
+      weight *
+      (1.2 * sin(4 * breeze + y * 0.025) + 0.55 * sin(7 * breeze + 0.18 * x));
+    const q = p + 4 * Math.sign(dx),
+      f = Math.min(1, abs(dx));
+    for (let k = 0; k < 3; k++)
+      out[p + k] = source[p + k] + f * (source[q + k] - source[p + k]);
+  }
+  c.putImageData(pixels, 0, 0);
+  g.drawImage(c.canvas, left, top);
+}
+
+// A curled leaf already attached to the photographed strand at its last node.
+function autumnLeaf(age) {
+  const t = Math.max(0, age - 0.68);
+  const k = ease(t / 4.7);
+  g.save();
+  g.translate(
+    756 - 246 * k - 68 * sin(5 * PI * k) * sin(PI * k),
+    468 + 381 * k + 12 * sin(10 * PI * k) * sin(PI * k),
+  );
+  g.rotate(0.58 + 1.15 * sin(k * PI * 6) + k * 2.45);
+  g.scale(0.82 * cos(k * PI * 5), 1 + 0.24 * k);
+  g.beginPath();
+  g.moveTo(0, 0);
+  g.bezierCurveTo(-7, 5, -13, 14, -4, 26);
+  g.bezierCurveTo(-1, 20, 10, 12, 0, 0);
+  const tint = g.createLinearGradient(-7, 0, 6, 0);
+  tint.addColorStop(0, "#71532b");
+  tint.addColorStop(0.55, "#e4b351");
+  tint.addColorStop(1, "#936221");
+  g.fillStyle = tint;
+  g.fill();
+  g.beginPath();
+  g.moveTo(0, -2);
+  g.quadraticCurveTo(-5, 9, -4, 25);
+  g.strokeStyle = "#ffe797af";
+  g.lineWidth = 0.85;
+  g.stroke();
+  g.restore();
+}
+
+function sunlight(age) {
+  const power = ease(age / 1.1) * (1 - ease((age - 3.7) / 2.2));
+  if (!power) return;
+  g.save();
+  g.globalCompositeOperation = "screen";
+  // Light broken by the moving canopy, following the existing diagonal beam.
+  for (let i = 0; i < 38; i++) {
+    const t = age * 2.4 + i * 1.74;
+    const x = 574 + 184 * sin(i * 37.1) + 16 * cos(t),
+      y = 754 + 87 * cos(i * 6.98) + 6 * sin(t);
+    light(
+      "gold",
+      x,
+      y,
+      34 + 14 * sin(i),
+      power * (0.062 + 0.046 * sin(t)),
+      0.24,
+    );
+  }
+  g.translate(554, 386);
+  g.rotate(-0.85);
+  for (let i = 0; i < 8; i++)
+    light(
+      "hot",
+      54 * cos(i * 4) + 10 * sin(age * 3 + i),
+      50 * sin(i * 4),
+      45,
+      power * (0.054 + 0.044 * cos(age * 2 + i)),
+      0.36,
+    );
+  g.restore();
+}
+
+// The near plane is measured against the aperture, not the camera's zoom.
+// A light defocus includes the live TV, water and leaves, never the pointer.
+function focusNear(amount) {
+  if (amount <= 0) return;
+  const [x, y, w, h] = roomFrame.frame;
+  const d = g.getTransform().a;
+  nearFocus ??= surface(288, 180).getContext("2d");
+  nearFocus.drawImage(canvas, x * d, y * d, w * d, h * d, 0, 0, 288, 180);
+  g.save();
+  g.globalAlpha = 0.96 * amount;
+  g.filter = `blur(${Math.max(0.5, w * d * 0.0036 * amount)}px)`;
+  g.drawImage(nearFocus.canvas, x, y, w, h);
+  g.restore();
+}
+let departureTime;
+// Follow the current loop into a banking turn. The far end is in room
+// coordinates; the near end passes the eye, independent of room magnification.
+function encounterPath(age) {
+  const [left, top, width, height] = roomFrame.frame;
+  const unit = width / 1440;
+  const turn = clamp((age - 0.36) / 0.96);
+  const coast = Math.min(age, 0.36) + 0.96 * turn * (1 - turn / 2);
+  const far = flightPose(departureTime + coast);
+  const approach = ease((age - 0.87) / 2.22);
+  const depart = clamp((age - 4.04) / 1.74);
+  const bob = age * 4.2;
+  // Cross the near plane in a shallow climbing arc. A full wing span of
+  // clearance lets the aperture clip the last wing even at maximum zoom.
+  const near = [
+    left +
+      width * 0.51 +
+      unit * (15 * sin(bob) + 1080 * depart ** 2 * (1.6 - 0.6 * depart)),
+    top +
+      height * 0.467 +
+      unit * (11 * cos(bob) - 333 * depart ** 2 - 28 * sin(PI * depart) ** 2),
+  ];
+  const point = mix(roomFrame.point(far), near, approach);
+  point[1] -= unit * 64 * sin(PI * approach);
+  // Interpolate distance, so the wings grow fastest near the viewer. Keep
+  // them close as they leave instead of shrinking back to the window.
+  const depth = ease((age - 0.72) / 2.46);
+  const radius = 1 / ((1 - depth) / (21 * roomFrame.s) + depth / (145 * unit));
+  return {
+    point,
+    radius: radius * (1 - 0.17 * depart ** 2),
+    angle: far[4],
+    depth,
+    unit,
+  };
+}
+function encounter(age) {
+  const { point, radius, angle, depth, unit } = encounterPath(age);
+  const [left, , width] = roomFrame.frame;
+  if (age > 4.04 && point[0] - 1.6 * radius > left + width) return;
+  const turn = ease((age - 0.36) / 0.96);
+  const away = ease((age - 3.78) / 0.89);
+  const t = departureTime + age;
+  const before = encounterPath(age - 0.01).point;
+  const after = encounterPath(age + 0.01).point;
+  // Differentiate with the same camera for both samples. A wheel or pan
+  // gesture can never contribute a spurious turn to the flight direction.
+  const dx = (after[0] - before[0]) / (0.02 * unit);
+  const dy = (after[1] - before[1]) / (0.02 * unit);
+  const lateral = 0.74 * Math.tanh(dx / 300);
+  const lift = -0.52 + 0.23 * Math.tanh(dy / 180);
+  const exit = Math.atan2(Math.max(200, dx), -dy + 125 * (1 - away));
+  const x =
+    (1 - turn) * sin(angle) + turn * ((1 - away) * lateral + away * sin(exit));
+  const y =
+    -(1 - turn) * cos(angle) + turn * ((1 - away) * lift - away * cos(exit));
+  const z = Math.sqrt(Math.max(0, 1 - x * x - y * y));
+  // A nearly head-on approach levels the wings, then one wing dips as the
+  // butterfly banks before peeling away. Unwrap around a fixed tangent.
+  const end = flightPose(departureTime + 0.84)[4];
+  const start =
+    Math.atan2(sin(end), cos(end)) +
+    Math.atan2(sin(angle - end), cos(angle - end));
+  const level = ease((age - 0.44) / 1.42);
+  const bank =
+    start * (1 - level) +
+    level * ((1 - away) * (0.25 * lateral + 0.06 * sin(4 * age)) + away * exit);
+  const spread = 0.62 + 0.37 * sin(22 * t);
+  const open = Math.acos(0.085 + 0.915 * spread);
+  const hover = ease((age - 2.45) / 0.62) * (1 - away);
+  const beat =
+    (1 - turn) * open + turn * (0.29 + (0.54 - 0.22 * hover) * cos(22 * t));
+  focusNear(ease((depth - 0.67) / 0.33) * (1 - ease((age - 4.47) / 1.18)));
+  drawButterfly(g, ...point, radius, spread, Math.atan2(x, -y), {
+    forward: [x, y, z],
+    bank,
+    beat,
+  });
+}
+
   // The room camera owns pointer capture, including a second finger taking
 // over the gesture. Do not reset it while the pen is down or being cancelled.
-const directInk = () => stage >= 2 && stage <= 4;
+const directInk = () => stage >= 2 && stage <= 5;
 let worldSpeed, refraction, releasePoint, moved, tap, tapTime;
 const normalLabel = canvas.getAttribute("aria-label");
 function resetRoomInk() {
@@ -6570,12 +7016,14 @@ function resetRoomInk() {
         ? "把电视留在画面中，停稳视野等待雪花退去。沿双峰波形从任一端用左键或单指画一笔。滚轮或双指缩放，右键或双指平移。"
         : stage === 4
           ? "观察滴水的叶子，等前方的叶片随风移开。左键或单指一笔补全整片叶缘。滚轮或双指缩放，按 0 恢复全景。"
-          : normalLabel,
+          : stage === 5
+            ? "观察蝴蝶两次飞过的交点，用左键或单指一笔画出它绕回原处的路线。滚轮或双指缩放，按 0 恢复全景。"
+            : normalLabel,
   );
 }
 function advanceWorld(dt) {
   const target =
-    phase === "reveal" && stage === 4
+    phase === "reveal" && (stage === 4 || stage === 5)
       ? 0.2 + 0.8 * ease((frameTime - since - 1.4) / 1.4)
       : ["draw", "snap", "reveal"].includes(phase)
         ? 0.2
@@ -6719,10 +7167,12 @@ function restoreVision(progress) {
     R = roomFrame.s * prop[2];
   }
   const explore = roomCamera(canvas, {
-    enabled: () => panel.open && (
-      phase === "observe" || phase === "snap" || phase === "reveal" ||
-      (phase === "done" && stage !== 7)
-    ),
+    enabled: () =>
+      panel.open &&
+      (phase === "observe" ||
+        phase === "snap" ||
+        phase === "reveal" ||
+        (phase === "done" && stage !== 7)),
     update: (view) => {
       if (stage === 3 && phase === "observe") receiver?.move(view);
       roomFrame = view;
@@ -6734,7 +7184,6 @@ function restoreVision(progress) {
       if (stage === 5) {
         tracker ??= createTracker();
         tracker.reset();
-        if (phase !== "draw" && phase !== "closing") flightPoints = [];
       }
     },
     cursor: roomCursor(directInk, emit, clearTrail),
@@ -6812,6 +7261,7 @@ function restoreVision(progress) {
       path = [];
       lastFail = -20;
     }
+    if (name === "done" && stage === 5) departureTime = clock;
     if (name === "mirror" && !mirror) mirror = createMirror();
   }
   function select(i) {
@@ -6833,6 +7283,7 @@ function restoreVision(progress) {
     phase = null;
     mode = 0;
     stage = n;
+    if (n <= 4) leafTime = 0;
     stored = 0;
     failures = 0;
     mirror = null;
@@ -7039,16 +7490,7 @@ function restoreVision(progress) {
     const pts = shape(stage);
     g.save();
     g.translate(...origin);
-    const anchors = [
-      null,
-      null,
-      [],
-      [],
-      [],
-      [0],
-      [],
-      [0, 120],
-    ][stage].slice();
+    const anchors = [null, null, [], [], [], [], [], [0, 120]][stage].slice();
     if (stage === 6) {
       // Retain each source in place, including when switching vision modes.
       // Once complete, register copies on the current fragment for the stroke.
@@ -7070,13 +7512,7 @@ function restoreVision(progress) {
         }
       }
     }
-    if (stage === 5 && flightPoints.length) {
-      const [a, b] = unit(roomFrame.point(flightPoints[0]));
-      light("gold", a * R, b * R, Math.min(22, R * 0.21), 0.65);
-      light("hot", a * R, b * R, Math.min(6, R * 0.06), 0.9);
-    }
     if (id === null) {
-      if (stage === 5 && more) anchors.push(60, 180);
       if (stage === 7 && more) anchors.push(32, 98, 142, 208);
       if (help && ready()) {
         const at = reduced() ? 0 : Math.floor(((age % 5) / 5) * 212);
@@ -7105,7 +7541,7 @@ function restoreVision(progress) {
       "",
       "",
       "",
-      "再越过一次交点。",
+      "",
       "从外向内，让三段相接。",
       "这一次，记住它的轮廓。",
     ];
@@ -7142,10 +7578,19 @@ function restoreVision(progress) {
         alpha,
       );
   }
-  const durations = [0, 0, waveDuration, waveDuration, 7.8, 4.1, 4.8, 7.6];
+  const durations = [
+    0,
+    0,
+    waveDuration,
+    waveDuration,
+    7.8,
+    waveDuration,
+    4.8,
+    7.6,
+  ];
   // The repaired room rests briefly, then the next organ comes online without
   // asking the player to select a chapter.
-  const rests = [0, 0, 3, 3, 2.4, 2, 2.4, 0];
+  const rests = [0, 0, 3, 3, 2.4, 6, 2.4, 0];
   function tick() {
     if (!panel.open) return;
     const t = now(),
@@ -7205,7 +7650,8 @@ function restoreVision(progress) {
         if (stage === 4) {
           restoreLeaf(a);
         } else if (directInk()) {
-          restoreVision(clamp(a / end));
+          if (stage === 5) restoreMotion(clamp(a / end));
+          else restoreVision(clamp(a / end));
           if (a >= end) refraction = null;
         } else aperture(ease(age / (reduced() ? 0.14 : 1.08)), () => reward(a));
         if (a >= end) transition(stage === 7 ? "mirror" : "done");
@@ -7214,10 +7660,14 @@ function restoreVision(progress) {
       case "done":
         if (stage !== 7) {
           reward(durations[stage] + age);
-          if (age >= rests[stage] && !explore.busy()) {
+          const rest = stage === 5 && reduced() ? 2.8 : rests[stage];
+          if (age >= rest && !explore.busy()) {
             g.restore();
-            if (stage >= 4) leafTime = (leafTime + clock) % dropPeriod;
-            start(stage + 1, stage === 2 || stage === 3 ? clock : 0);
+            // Preserve full time: the breeze (5.6 s) and dew (4.7 s) have
+            // different periods. Only the butterfly resets at the crossing.
+            const elapsed = stage === 4 ? age : stage < 4 ? clock : 0;
+            if (stage >= 4) leafTime += clock - elapsed;
+            start(stage + 1, elapsed);
             return;
           }
         } else ending(8 + age, age);
