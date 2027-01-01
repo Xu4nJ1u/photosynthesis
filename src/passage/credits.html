@@ -1,0 +1,141 @@
+<style>
+  #credits {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    background: #000;
+    color: #fff;
+    cursor: none;
+    text-align: center;
+    font: clamp(16px, min(1.7vw, 2.85vh), 28px) / 1.88 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', sans-serif;
+    letter-spacing: .045em;
+    line-break: strict;
+    overflow-wrap: anywhere;
+  }
+  #credits [data-roll] {
+    display: flow-root;
+    transform: translateY(100vh);
+    padding: 0 5vw;
+    will-change: transform;
+  }
+  #credits :is(h1,h2,h3,p) { margin: 0; font-weight: 400; text-wrap: balance; }
+  #credits :is(h1,h2,h3,footer) { font-family: 'Songti SC', 'STSong', 'SimSun', serif; }
+  #credits :is(h1,h2,h3) { line-height: 1.5; }
+  #credits h1 { font-size: 2.45em; letter-spacing: .45em; text-indent: .45em; margin-bottom: .7em; }
+  #credits h2 { font-size: 1.55em; letter-spacing: .2em; text-indent: .2em; margin-bottom: 1.45em; }
+  #credits h3 { font-size: 1.21em; letter-spacing: .12em; text-indent: .12em; margin-bottom: .7em; }
+  #credits section { max-width: 36em; margin: 0 auto 3.85em; }
+  #credits article, #credits footer { margin: 6em auto 0; }
+  #credits p + p { margin-top: 1em; }
+  #credits .names { font: .94em/1.95 'Segoe UI', system-ui, sans-serif; letter-spacing: .01em; }
+  #credits footer { line-height: 2.15; }
+  #credits footer p:last-child { margin-top: 2.4em; font-size: 1.2em; letter-spacing: .12em; }
+  @media (max-width: 600px) {
+    #credits { font-size: clamp(14px,3.95vw,19px); letter-spacing: .01em; }
+    #credits [data-roll] { padding: 0 4vw; }
+    #credits .names { font-size: .87em; letter-spacing: 0; }
+  }
+</style>
+<div id="credits" hidden aria-label="光合作用 · 片尾字幕" role="region">
+  <div data-roll>
+    <header>
+      <h1>光合作用</h1>
+      <p>研究生《计算机视觉》课程期末作品</p>
+    </header>
+    <article>
+      <h2>技术解析</h2>
+      <section>
+        <h3>手绘轨迹识别</h3>
+        <p>几何特征约束与轨迹模板匹配</p>
+        <p>弧长等距重采样<br>坐标归一化<br>双向轨迹匹配<br>均方根误差（RMSE）计算</p>
+      </section>
+      <section>
+        <h3>错误判定与容错机制</h3>
+        <p>程序检查轨迹长度、位置偏差、闭合程度、<br>关键转折点、形状比例及交叉关系。</p>
+        <p>允许轻微手抖、小幅缺口、反向绘制<br>以及绘制速度的变化。</p>
+        <p>当关键几何特征不符合要求，<br>或匹配误差超过阈值时，判定为识别失败。</p>
+      </section>
+    </article>
+    <article>
+      <h2>计算机视觉技术应用</h2>
+      <section>
+        <h3>序章　苏醒</h3>
+        <p>光感知模拟<br>高斯模糊与失焦模拟<br>圆形几何特征检测</p>
+      </section>
+      <section>
+        <h3>第一章　边界</h3>
+        <p>Sobel 边缘检测<br>图像梯度计算<br>折线关键点匹配</p>
+      </section>
+      <section>
+        <h3>第二章　明暗</h3>
+        <p>图像灰度化<br>Gamma 校正<br>图像噪声模拟<br>镜像变换与局部像素重映射</p>
+      </section>
+      <section>
+        <h3>第三章　杂音</h3>
+        <p>多帧平均降噪<br>时域滤波<br>稳定信号提取</p>
+      </section>
+      <section>
+        <h3>第四章　萌芽</h3>
+        <p>遮挡与视觉补全<br>轮廓匹配<br>色彩空间转换与色彩恢复</p>
+      </section>
+      <section>
+        <h3>第五章　流动</h3>
+        <p>帧间差分法<br>颜色阈值分割<br>连通域分析<br>质心追踪与轨迹平滑</p>
+      </section>
+      <section>
+        <h3>第六章　重构</h3>
+        <p>透视投影<br>空间坐标变换<br>运动视差<br>深度感知与景深模拟</p>
+      </section>
+      <section>
+        <h3>终章　新生</h3>
+        <p>实时镜面反射<br>偏轴透视投影<br>射线检测<br>动态纹理遮罩<br>波形相位匹配</p>
+      </section>
+    </article>
+    <article>
+      <h2>图像处理与视觉特效</h2>
+      <section>
+        <p>径向图像重映射<br>双线性插值<br>贝塞尔曲线<br>粒子系统<br>动态光照与阴影<br>GPU 着色器后处理</p>
+      </section>
+    </article>
+    <article>
+      <h2>三维场景制作</h2>
+      <section>
+        <p>本作品结合二维图像处理与三维实时渲染。</p>
+        <p>实验室、机械装置、植物及室外废土场景<br>主要通过程序化三维建模实现。</p>
+        <p>场景材质、光照、环境动画及交互逻辑<br>均通过代码实现。</p>
+      </section>
+      <section>
+        <h3>角色模型来源</h3>
+        <p>奶蛙 · 静态三维模型</p>
+        <p class="names">gyz6666 / naiwa-static-model<br>github.com/gyz6666/naiwa-static-model</p>
+        <p>角色动作基于原始模型<br>进行程序化形变与动画适配。</p>
+        <p>模型及相关素材仅供学习、练习与非商业使用。<br>角色形象权利归原权利人所有。</p>
+      </section>
+      <section>
+        <h3>开发技术</h3>
+        <p class="names">HTML5　CSS3　JavaScript<br>Canvas 2D　Three.js　WebGL 2　GLSL<br>Node.js　esbuild</p>
+      </section>
+    </article>
+    <article>
+      <h2>AI 辅助制作声明</h2>
+      <section>
+        <p class="names">ChatGPT 6.3 Astra　×　Claude Code</p>
+        <p class="names">AI Model<br>ChatGPT 6.3 Astra</p>
+        <p class="names">Agent Harness<br>Claude Code</p>
+        <p>本作品在人工构思与设计的基础上，<br>借助人工智能完成代码编写、场景构建、<br>算法实现、视觉效果制作及程序调试。</p>
+        <p>作品的创意构思、叙事设计、交互方案、<br>视觉审美与最终内容均由作者主导。</p>
+      </section>
+      <section>
+        <h3>特别说明</h3>
+        <p>本作品无需摄像头及其他外部感知设备。</p>
+        <p>所有视觉算法均基于游戏内部<br>生成的图像与交互数据运行。</p>
+        <p>游戏运行过程中不调用大语言模型，<br>不依赖云端计算，可完全离线运行。</p>
+      </section>
+    </article>
+    <footer>
+      <h2>谢谢游玩</h2>
+      <p>我想试试，能不能让人玩一场游戏，<br>就体会到「看见」是怎么一回事。</p>
+      <p>于是就有了这个圆。</p>
+    </footer>
+  </div>
+</div>

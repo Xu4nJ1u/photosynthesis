@@ -1,4 +1,5 @@
 import { buildWorld } from "./world.js";
+import { rollCredits } from "./credits.js";
 import { loadNaiwa } from "./naiwa.js";
 import { lap } from "./lap.js";
 import { alight } from "./alight.js";
@@ -380,7 +381,7 @@ addEventListener("keydown", (e) => {
     world.state.quiet = safe;
     return;
   }
-  if (["end", "failure"].includes(phase)) return;
+  if (["credits", "end", "failure"].includes(phase)) return;
   if (phase === "tune") return;
   if (__PREVIEW__) {
     if (
@@ -408,9 +409,10 @@ function explore(age, dt) {
     // One last uninterrupted glimpse outside, then the channels disconnect.
     state.age = age - 1.35;
     if (state.age >= 6.05) {
-      enter("end");
+      enter("credits");
       g.fillStyle = "#000";
       g.fillRect(0, 0, w, h);
+      rollCredits(document.getElementById("credits"), () => enter("end"));
       return;
     }
   }
@@ -458,7 +460,7 @@ function tick() {
       explore(age, dt);
     g.restore();
   } else since += dt;
-  if (phase !== "end") requestAnimationFrame(tick);
+  if (phase !== "credits" && phase !== "end") requestAnimationFrame(tick);
 }
 async function prepareWorld() {
   await image.decode();

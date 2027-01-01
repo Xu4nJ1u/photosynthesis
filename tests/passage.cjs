@@ -321,7 +321,48 @@ const shape = new Function(
     await advance(2500);
     await snap("loss");
     await advance(5200);
+    assert.equal(await phase(), "credits");
+    await snap("blackout");
+    const roll = p.locator("#credits [data-roll]");
+    const timing = await roll.evaluate((el) => {
+      const [animation] = el.getAnimations();
+      animation.pause();
+      const { delay, duration, iterations } = animation.effect.getTiming();
+      animation.currentTime = delay - 1;
+      const start = el.getBoundingClientRect().top;
+      animation.currentTime = delay + 8000;
+      const after = el.getBoundingClientRect().top;
+      return { delay, duration, iterations, start, after };
+    });
+    assert.equal(timing.delay, 3000);
+    assert.equal(timing.iterations, 1);
+    assert(timing.start >= 599 && timing.after < timing.start);
+    assert.equal(await roll.locator("article:nth-of-type(2) h3").count(), 8);
+    assert((await roll.textContent()).includes("ChatGPT 6.3 Astra"));
+    assert.equal(
+      await roll.locator("footer p:last-child").textContent(),
+      "于是就有了这个圆。",
+    );
+    await roll.evaluate((el) => el.getAnimations()[0].play());
+    await p.keyboard.press("Space");
+    assert.equal(
+      await roll.evaluate((el) => el.getAnimations()[0].playState),
+      "paused",
+    );
+    await snap("credits");
+    await p.mouse.click(500, 260);
+    assert.equal(
+      await roll.evaluate((el) => el.getAnimations()[0].playState),
+      "running",
+    );
+    await roll.evaluate((el) => el.getAnimations()[0].finish());
+    await p.waitForSelector("#credits[hidden]", {
+      state: "attached",
+      timeout: 5000,
+    });
+    await advance(4500);
     await check("end");
+    assert(await roll.isHidden());
     assert(
       await p.evaluate(() => {
         const c = document.querySelector("#eye");
