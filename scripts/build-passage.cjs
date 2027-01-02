@@ -116,6 +116,7 @@ const html = page
       : "<!--script-->",
   )
   .replace("<!--letter-->", () => (release ? player : letter))
+  .replace("<!--credits-->", () => read("src/passage/credits.html"))
   .replace("ROOM_JPEG", () => jpg)
   .replace(
     "<!--script-->",
